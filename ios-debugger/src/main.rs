@@ -6,6 +6,7 @@ mod binary_check;
 mod devices;
 mod error;
 mod export_check;
+mod profile;
 mod signing;
 mod smoke;
 mod upload;
@@ -46,10 +47,17 @@ static CONTRACT: Contract = Contract {
                 ("app", Io::InputDir),
             ])
             .env(&["DEVELOPER_DIR"])
-            .note("Drives xcodebuild + xcrun devicectl (build | install | launch | run) on connected physical iOS devices with actionable diagnostics"),
+            .note("Drives xcodebuild + xcrun devicectl (build | install | launch | run, with optional --env KEY=VAL) on connected physical iOS devices"),
         CommandSpec::new("smoke-check", Effects::ReadOnly)
             .io(&[("log_file", Io::InputFile)])
             .note("Evaluates captured iOS runtime logs against Godot/game boot markers and error budget"),
+        CommandSpec::new("profile", Effects::External)
+            .io(&[
+                ("app", Io::InputDir),
+                ("output_dir", Io::OutputDir),
+            ])
+            .env(&["DEVELOPER_DIR"])
+            .note("[Godot Only for --touch-script / --autoplay-level / --skip-*] Runs real-device Instruments profiling (xctrace Time Profiler + Activity Monitor) with optional Godot dev-tools DevTouchDriver script injection; rejects prod-clean binaries when touch replay is enabled"),
         CommandSpec::new("upload-appstore", Effects::External)
             .io(&[
                 ("ipa", Io::InputFile),
@@ -217,6 +225,66 @@ enum Cmd {
         /// Build against generic/platform=iOS instead of a specific connected device destination.
         #[arg(long = "generic-build")]
         generic_build: bool,
+        /// Environment variables passed to the launched iOS process (`KEY=VAL`, repeatable; forwarded to `devicectl launch -e`).
+        #[arg(long = "env", value_name = "KEY=VAL")]
+        launch_env: Vec<String>,
+        /// Optional explicit DEVELOPER_DIR override.
+        #[arg(long = "developer-dir", value_name = "DIR")]
+        developer_dir: Option<String>,
+    },
+
+    /// Profile a physical iOS device via xcrun xctrace (Time Profiler + Activity Monitor) with optional Godot-Only dev-tools touch script replay.
+    Profile {
+        /// Bundle ID to launch or attach on device (default com.gamescilite.g.anubischain).
+        #[arg(
+            long = "bundle-id",
+            default_value = "com.gamescilite.g.anubischain",
+            value_name = "BUNDLE_ID"
+        )]
+        bundle_id: String,
+        /// Target device UDID, CoreDevice UUID, or name (defaults to first connected device).
+        #[arg(long = "device", value_name = "ID")]
+        device: Option<String>,
+        /// Optional .app bundle path (used for Godot-Only dev-tools binary gate and optional --install).
+        #[arg(long, value_name = "DIR")]
+        app: Option<PathBuf>,
+        /// Install --app onto the device before launching and profiling.
+        #[arg(long)]
+        install: bool,
+        /// [Godot Only | dev-tools] Touch replay DSL injected via MJ_DEV_TOUCH_SCRIPT (e.g. `wait:2;tap_node:ArcadeBtn0;wait:1.5;tap_node:LevelMedal_1;drag:0.5,0.75,0.3,0.35,0.4`). Rejected on prod-clean binaries.
+        #[arg(long = "touch-script", value_name = "DSL")]
+        touch_script: Option<String>,
+        /// Additional process environment variables (`KEY=VAL`, repeatable; forwarded to `devicectl launch -e`).
+        #[arg(long = "env", value_name = "KEY=VAL")]
+        launch_env: Vec<String>,
+        /// [Godot Only | dev-tools] Inject MJ_DEV_SKIP_SPLASH=1.
+        #[arg(long = "skip-splash")]
+        skip_splash: bool,
+        /// [Godot Only | dev-tools] Inject MJ_DEV_SKIP_MENU=1.
+        #[arg(long = "skip-menu")]
+        skip_menu: bool,
+        /// [Godot Only | dev-tools] Inject MJ_ZUMA_AUTOPLAY=1 and MJ_ZUMA_LEVEL=<N> for automated gameplay stress.
+        #[arg(long = "autoplay-level", value_name = "N")]
+        autoplay_level: Option<u32>,
+        /// Warmup seconds after launch before starting xctrace sampling (default 3).
+        #[arg(long = "warmup-secs", default_value_t = 3, value_name = "SECS")]
+        warmup_secs: u64,
+        /// Time Profiler recording duration in seconds (default 12).
+        #[arg(long = "duration-secs", default_value_t = 12, value_name = "SECS")]
+        duration_secs: u64,
+        /// Comma-separated xctrace templates: time-profiler,activity-monitor (default both).
+        #[arg(
+            long = "templates",
+            default_value = "time-profiler,activity-monitor",
+            value_name = "LIST"
+        )]
+        templates: String,
+        /// Directory to store generated .trace bundles (defaults to /tmp/ios-debugger-profile-<ts>).
+        #[arg(long = "output-dir", value_name = "DIR")]
+        output_dir: Option<PathBuf>,
+        /// Skip devicectl launch and attach xctrace directly to the already-running process.
+        #[arg(long = "attach-only")]
+        attach_only: bool,
         /// Optional explicit DEVELOPER_DIR override.
         #[arg(long = "developer-dir", value_name = "DIR")]
         developer_dir: Option<String>,
@@ -538,8 +606,10 @@ async fn run(cli: Cli) -> Result<()> {
             signing_style,
             profile_specifier,
             generic_build,
+            launch_env,
             developer_dir,
         } => {
+            let parsed_env = devices::parse_env_pairs(&launch_env)?;
             let rep = devices::run_device_debug(
                 &action,
                 developer_dir.as_deref(),
@@ -553,6 +623,7 @@ async fn run(cli: Cli) -> Result<()> {
                 &signing_style,
                 profile_specifier.as_deref(),
                 generic_build,
+                &parsed_env,
             )
             .await?;
             for w in &rep.warnings {
@@ -586,6 +657,101 @@ async fn run(cli: Cli) -> Result<()> {
                 rlit_cli::set_failure_code(
                     ErrorKind::External,
                     "ios_device_debug_failed",
+                    rep.errors.join("; "),
+                );
+            }
+            Ok(())
+        }
+        Cmd::Profile {
+            bundle_id,
+            device,
+            app,
+            install,
+            touch_script,
+            launch_env,
+            skip_splash,
+            skip_menu,
+            autoplay_level,
+            warmup_secs,
+            duration_secs,
+            templates,
+            output_dir,
+            attach_only,
+            developer_dir,
+        } => {
+            let parsed_env = devices::parse_env_pairs(&launch_env)?;
+            let rep = profile::run_profile(
+                developer_dir.as_deref(),
+                &bundle_id,
+                device.as_deref(),
+                app.as_deref(),
+                install,
+                touch_script.as_deref(),
+                &parsed_env,
+                skip_splash,
+                skip_menu,
+                autoplay_level,
+                warmup_secs,
+                duration_secs,
+                &templates,
+                output_dir.as_deref(),
+                attach_only,
+            )
+            .await?;
+            for w in &rep.warnings {
+                rlit_cli::warn(w.clone());
+            }
+            if let Some(ref tp) = rep.time_profiler {
+                rlit_cli::add_artifact(&tp.trace_path, "xctrace-time-profiler");
+            }
+            if let Some(ref am) = rep.activity_monitor {
+                rlit_cli::add_artifact(&am.trace_path, "xctrace-activity-monitor");
+            }
+            rlit_cli::set_data(&rep);
+            if !json_mode {
+                println!(
+                    "[ios-debugger profile] scope={} bundle={} pid={:?} -> {}",
+                    rep.engine_scope,
+                    rep.bundle_id,
+                    rep.pid,
+                    if rep.ok() { "OK" } else { "FAIL" }
+                );
+                if let Some(ref am) = rep.activity_monitor {
+                    println!(
+                        "  ActivityMonitor ({} samples): CPU avg={:.1}% max={:.1}% | Footprint avg={:.1} MiB max={:.1} MiB",
+                        am.samples,
+                        am.cpu_avg_pct,
+                        am.cpu_max_pct,
+                        am.footprint_avg_mib,
+                        am.footprint_max_mib
+                    );
+                }
+                if let Some(ref tp) = rep.time_profiler {
+                    println!(
+                        "  TimeProfiler ({} rows): total={:.1}ms | Main::iteration={:.1}ms ({:.1}%)",
+                        tp.sample_rows,
+                        tp.total_sample_ms,
+                        tp.main_iteration_ms,
+                        tp.main_iteration_pct
+                    );
+                    for s in tp.top_inclusive.iter().take(8) {
+                        println!("    - {:5.1}% ({:6.1}ms) {}", s.pct, s.ms, s.name);
+                    }
+                }
+                for tip in &rep.remediation {
+                    println!("  💡 {tip}");
+                }
+                for w in &rep.warnings {
+                    println!("  ⚠ {w}");
+                }
+                for e in &rep.errors {
+                    eprintln!("  ✗ {e}");
+                }
+            }
+            if !rep.ok() {
+                rlit_cli::set_failure_code(
+                    ErrorKind::External,
+                    "ios_profile_failed",
                     rep.errors.join("; "),
                 );
             }
@@ -708,7 +874,82 @@ mod tests {
         let schema = rlit_cli::schema_for(&CONTRACT, &Cli::command());
         assert_eq!(schema["contract"], 1);
         assert_eq!(schema["tool"], "ios-debugger");
-        assert_eq!(schema["commands"].as_array().map(|a| a.len()), Some(7));
+        assert_eq!(schema["commands"].as_array().map(|a| a.len()), Some(8));
+    }
+
+    #[test]
+    fn validate_godot_touch_script_checks_syntax_and_bounds() {
+        assert_eq!(
+            profile::validate_godot_touch_script(
+                "wait:2;tap_node:ArcadeBtn0;tap:0.5,0.68;drag:0.5,0.75,0.3,0.35,0.4;log:battle;loop:2"
+            )
+            .unwrap(),
+            5
+        );
+        assert!(profile::validate_godot_touch_script("tap:1.2,0.5").is_err());
+        assert!(profile::validate_godot_touch_script("unknown:1").is_err());
+        assert!(profile::validate_godot_touch_script("").is_err());
+    }
+
+    #[test]
+    fn parse_time_profile_xml_resolves_refs_and_ranks_hotspots() {
+        let xml = r#"<trace-query-result><node><row>
+            <weight id="w1">2000000</weight>
+            <backtrace id="b1">
+                <frame id="f1" name="LeafDraw"/>
+                <frame id="f2" name="Main::iteration()"/>
+            </backtrace>
+        </row><row>
+            <weight ref="w1"/>
+            <backtrace ref="b1"/>
+        </row></node></trace-query-result>"#;
+        let rep = profile::parse_time_profile_xml(xml, "/tmp/demo.trace").unwrap();
+        assert_eq!(rep.sample_rows, 2);
+        assert_eq!(rep.total_sample_ms, 4.0);
+        assert_eq!(rep.main_iteration_ms, 4.0);
+        assert_eq!(rep.top_self[0].name, "LeafDraw");
+    }
+
+    #[test]
+    fn parse_activity_monitor_xml_filters_by_pid() {
+        let xml = r#"<trace-query-result><node>
+            <schema>
+                <col><mnemonic>process</mnemonic></col>
+                <col><mnemonic>cpu-percent</mnemonic></col>
+                <col><mnemonic>memory-physical-footprint</mnemonic></col>
+            </schema>
+            <row>
+                <process id="p1" fmt="zuma (1234)">zuma</process>
+                <percentage id="c1">14.2</percentage>
+                <size-in-bytes id="m1">268435456</size-in-bytes>
+            </row>
+            <row>
+                <process id="p2" fmt="other (9999)">other</process>
+                <percentage id="c2">99.0</percentage>
+                <size-in-bytes id="m2">536870912</size-in-bytes>
+            </row>
+        </node></trace-query-result>"#;
+        let rep = profile::parse_activity_monitor_xml(xml, "/tmp/am.trace", Some(1234), "zuma")
+            .unwrap();
+        assert_eq!(rep.samples, 1);
+        assert_eq!(rep.cpu_avg_pct, 14.2);
+        assert_eq!(rep.footprint_avg_mib, 256.0);
+    }
+
+    #[test]
+    fn godot_dev_touch_gate_rejects_prod_and_accepts_dev_tools() {
+        let mut prod = NamedTempFile::new().unwrap();
+        use std::io::Write;
+        prod.write_all(b"bin ARCRATE_PROD_CLEAN=1 end").unwrap();
+        let (ok, errs) = binary_check::check_godot_dev_touch_capable(prod.path()).unwrap();
+        assert!(!ok);
+        assert!(errs.iter().any(|e| e.contains("Godot Only 门禁拦截")));
+
+        let mut dev = NamedTempFile::new().unwrap();
+        dev.write_all(b"bin ARCRATE_DEV_TOOLS=1 DevTouchDriver end")
+            .unwrap();
+        let (ok2, errs2) = binary_check::check_godot_dev_touch_capable(dev.path()).unwrap();
+        assert!(ok2, "errs: {errs2:?}");
     }
 
     #[test]

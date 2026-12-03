@@ -51,6 +51,8 @@ pub struct DeviceDebugReport {
     pub device_udid: Option<String>,
     pub core_device_id: Option<String>,
     pub bundle_id: Option<String>,
+    pub launched_pid: Option<u32>,
+    pub launch_env: Vec<String>,
     pub exit_code: Option<i32>,
     pub stdout_tail: String,
     pub stderr_tail: String,
@@ -85,13 +87,13 @@ pub fn resolve_developer_dir(explicit: Option<&str>) -> String {
     "/Applications/Xcode.app/Contents/Developer".to_string()
 }
 
-fn tail_lines(text: &str, max_lines: usize) -> String {
+pub(crate) fn tail_lines(text: &str, max_lines: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     lines[start..].join("\n")
 }
 
-async fn run_cmd_with_dev_dir(
+pub(crate) async fn run_cmd_with_dev_dir(
     dev_dir: &str,
     program: &str,
     args: &[String],
@@ -300,7 +302,7 @@ fn ios_qa_checklist() -> Vec<String> {
     ]
 }
 
-fn diagnose_ios_error(output: &str) -> Vec<String> {
+pub(crate) fn diagnose_ios_error(output: &str) -> Vec<String> {
     let mut tips = Vec::new();
     if output.contains("Developer Mode disabled") {
         tips.push("请在 iPhone 上打开：设置 → 隐私与安全性 → 开发者模式 → 开启并重启确认".to_string());
@@ -325,6 +327,109 @@ fn diagnose_ios_error(output: &str) -> Vec<String> {
     tips
 }
 
+#[derive(Debug, Clone)]
+pub struct LaunchOutcome {
+    pub exit_code: i32,
+    pub pid: Option<u32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub remediation: Vec<String>,
+}
+
+pub fn parse_env_pairs(raw: &[String]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let (k, v) = entry.split_once('=').ok_or_else(|| {
+            Error::Usage(format!("--env 参数必须为 KEY=VAL 格式，收到 `{entry}`"))
+        })?;
+        let key = k.trim();
+        if key.is_empty() {
+            return Err(Error::Usage(format!("--env 键名不能为空: `{entry}`")));
+        }
+        out.push((key.to_string(), v.to_string()));
+    }
+    Ok(out)
+}
+
+pub async fn launch_app_with_env(
+    dev_dir: &str,
+    device_target: &str,
+    bundle_id: &str,
+    launch_env: &[(String, String)],
+    terminate_existing: bool,
+) -> Result<LaunchOutcome> {
+    let tmp = std::env::temp_dir().join(format!(
+        "ios_debugger_launch_{}_{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    let mut args = vec![
+        "devicectl".to_string(),
+        "device".to_string(),
+        "process".to_string(),
+        "launch".to_string(),
+        "--device".to_string(),
+        device_target.to_string(),
+        "--json-output".to_string(),
+        tmp.display().to_string(),
+    ];
+    if terminate_existing {
+        args.push("--terminate-existing".to_string());
+    }
+    if !launch_env.is_empty() {
+        let mut obj = serde_json::Map::new();
+        for (k, v) in launch_env {
+            obj.insert(k.clone(), Value::String(v.clone()));
+        }
+        args.push("-e".to_string());
+        args.push(Value::Object(obj).to_string());
+    }
+    args.push(bundle_id.to_string());
+
+    let (code, stdout, stderr) = run_cmd_with_dev_dir(dev_dir, "xcrun", &args).await?;
+    let mut pid: Option<u32> = None;
+    if let Ok(raw) = std::fs::read_to_string(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
+            pid = doc
+                .pointer("/result/process/processIdentifier")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u32::try_from(n).ok());
+        }
+    }
+    if pid.is_none() {
+        // Fallback: parse "Launched application ... with PID 12345"
+        for line in stdout.lines().chain(stderr.lines()) {
+            if let Some(pos) = line.find("PID ") {
+                let digits: String = line[pos + 4..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if let Ok(p) = digits.parse::<u32>() {
+                    pid = Some(p);
+                    break;
+                }
+            }
+        }
+    }
+    let combined = format!("{stdout}\n{stderr}");
+    let remediation = if code != 0 {
+        diagnose_ios_error(&combined)
+    } else {
+        Vec::new()
+    };
+    Ok(LaunchOutcome {
+        exit_code: code,
+        pid,
+        stdout,
+        stderr,
+        remediation,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_device_debug(
     action: &str,
@@ -339,6 +444,7 @@ pub async fn run_device_debug(
     signing_style: &str,
     profile_specifier: Option<&str>,
     generic_build: bool,
+    launch_env: &[(String, String)],
 ) -> Result<DeviceDebugReport> {
     let dev_dir = resolve_developer_dir(explicit_dev_dir);
     let mut errors = Vec::new();
@@ -372,6 +478,7 @@ pub async fn run_device_debug(
         }
 
     let mut built_app: Option<PathBuf> = app_path.map(PathBuf::from);
+    let mut launched_pid: Option<u32> = None;
     let mut last_code = Some(0);
     let mut stdout_acc = String::new();
     let mut stderr_acc = String::new();
@@ -476,23 +583,24 @@ pub async fn run_device_debug(
             .as_deref()
             .or(resolved_udid.as_deref())
             .ok_or_else(|| Error::External("未发现已连接的 iOS 真机设备".to_string()))?;
-        let args = vec![
-            "devicectl".to_string(),
-            "device".to_string(),
-            "process".to_string(),
-            "launch".to_string(),
-            "--device".to_string(),
-            dev.to_string(),
-            bundle_id.to_string(),
-        ];
-        let (code, stdout, stderr) = run_cmd_with_dev_dir(&dev_dir, "xcrun", &args).await?;
-        last_code = Some(code);
-        stdout_acc = stdout;
-        stderr_acc = stderr;
-        if code != 0 {
-            let combined = format!("{stdout_acc}\n{stderr_acc}");
-            remediation.extend(diagnose_ios_error(&combined));
-            errors.push(format!("devicectl device process launch 失败 (exit={code})"));
+        let out = launch_app_with_env(
+            &dev_dir,
+            dev,
+            bundle_id,
+            launch_env,
+            !launch_env.is_empty(),
+        )
+        .await?;
+        last_code = Some(out.exit_code);
+        launched_pid = out.pid;
+        stdout_acc = out.stdout;
+        stderr_acc = out.stderr;
+        if out.exit_code != 0 {
+            remediation.extend(out.remediation);
+            errors.push(format!(
+                "devicectl device process launch 失败 (exit={})",
+                out.exit_code
+            ));
         }
     }
 
@@ -510,6 +618,11 @@ pub async fn run_device_debug(
         device_udid: resolved_udid,
         core_device_id: resolved_core_id,
         bundle_id: Some(bundle_id.to_string()),
+        launched_pid,
+        launch_env: launch_env
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect(),
         exit_code: last_code,
         stdout_tail: tail_lines(&stdout_acc, 40),
         stderr_tail: tail_lines(&stderr_acc, 40),

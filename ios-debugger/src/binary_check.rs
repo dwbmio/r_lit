@@ -17,7 +17,12 @@ pub const FORBIDDEN_BINARY_MARKERS: &[&[u8]] = &[
     b"MJNetOverlay",
     b"PerfDumpTimer",
     b"DrawAuditTimer",
+    b"DevTouchDriver",
+    b"MJ_DEV_TOUCH_SCRIPT",
 ];
+
+pub const GODOT_DEV_TOUCH_DRIVER_MARKER: &[u8] = b"DevTouchDriver";
+pub const DEV_TOOLS_MARKER: &[u8] = b"ARCRATE_DEV_TOOLS=1";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BinaryVerifyReport {
@@ -64,6 +69,33 @@ pub fn scan_prod_clean_markers(data: &[u8]) -> (bool, bool, Vec<String>) {
         .map(|m| String::from_utf8_lossy(m).to_string())
         .collect();
     (prod_clean, offline_only, dev_tools)
+}
+
+/// Godot Only 门禁检查：核验 `.app` / `.xcarchive` / Mach-O 是否已编入 `dev-tools` 与 `DevTouchDriver`，
+/// 且不含 `ARCRATE_PROD_CLEAN=1`（正式发布包已物理剥离模拟点击驱动）。
+pub fn check_godot_dev_touch_capable(path: &Path) -> Result<(bool, Vec<String>)> {
+    let resolved = resolve_ios_binary(path)?;
+    let data = fs::read(&resolved)?;
+    let has_prod_clean = bytes_contains(&data, CLEAN_BINARY_MARKER);
+    let has_dev_tools = bytes_contains(&data, DEV_TOOLS_MARKER);
+    let has_touch_driver = bytes_contains(&data, GODOT_DEV_TOUCH_DRIVER_MARKER);
+
+    let mut errors = Vec::new();
+    if has_prod_clean {
+        errors.push(format!(
+            "[Godot Only 门禁拦截] {} 包含 ARCRATE_PROD_CLEAN=1（正式发布包已物理剥离 dev-tools / DevTouchDriver），严禁在 prod 包上启用 --touch-script；请使用 --features dev-tools 编译开发包后再压测",
+            resolved.display()
+        ));
+    }
+    if !has_dev_tools || !has_touch_driver {
+        errors.push(format!(
+            "[Godot Only 门禁拦截] {} 未编入 Godot dev-tools 触摸驱动（ARCRATE_DEV_TOOLS=1={}, DevTouchDriver={}）；--touch-script 仅适用于启用 dev-tools 的 Godot 引擎构建，其他引擎/平台请按对应平台调试器执行",
+            resolved.display(),
+            has_dev_tools,
+            has_touch_driver
+        ));
+    }
+    Ok((errors.is_empty(), errors))
 }
 
 /// Resolve an `.xcarchive` or `.app` directory down to its main Mach-O executable,
