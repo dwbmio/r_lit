@@ -16,6 +16,7 @@ exclude = [
     "gamereel",
     "group_vibe_workbench",
     "img_resize",
+    "ios-debugger",
     "looplog",
     "mailctl",
     "maquette",

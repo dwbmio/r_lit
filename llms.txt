@@ -30,6 +30,7 @@
 - phone_haul/ — Phone media migration (Android adb+agent + iOS AFC/Photos.sqlite, BLAKE3 dedup, yyyy/MM archive)
 - textexture/ — Art-text image generation (shadow / stroke / gradient / glow / neon)
 - ui-trim/ — Clean AI-generated UI asset PNGs into tight transparent PNGs
+- ios-debugger/ — Unified iOS signing asset inspector (.mobileprovision/.cer/.p12/Keychain), Xcode/IPA App Store release gate, Mach-O/staticlib verifier, real-device xcodebuild+devicectl build/install/launch driver, log smoke checker, and built-in xcrun altool TestFlight/App Store uploader; docs: ios-debugger/README.md, ios-debugger/llms.txt
 - crates/murmur/ — P2P collaboration library (iroh-net + Automerge CRDT)
 - crates/rlit_cli/ — Shared CLI machine-call contract (`--json` envelope, `__schema`, exit codes, `runlog`)
 

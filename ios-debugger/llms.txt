@@ -1,0 +1,22 @@
+# ios-debugger
+
+- crate: ios-debugger (r_lit/ios-debugger)
+- binary: ios-debugger
+- version: 0.1.0
+- contract: rlit_cli v1 (`--json` single envelope, `__schema` introspection, exit codes 0-5)
+- build: cd ios-debugger && cargo build --release
+- purpose: Unified pure-Rust binary for iOS signing validation (.mobileprovision/.cer/.p12/Keychain), Godot iOS export & IPA App Store release gating, Mach-O/staticlib checks, real-device build/install/launch, and runtime log smoke checking.
+- commands:
+  - inspect-signing (read-only): [--profile <FILE>] [--cert <FILE>] [--p12 <FILE>] [--p12-password-env <ENV>] [--expected-bundle-id <BUNDLE_ID>] [--expected-team-id <TEAM_ID>] [--expected-kind <KIND>] [--expected-cert-sha256 <SHA256>] [--require-apple-signin] [--check-device-udid <UDID>] [--keychain]
+  - verify-export (read-only): (--export-dir <DIR> | --ipa <FILE>) [--proj zuma] [--stage prod] [--expected-bundle-id <BUNDLE_ID>] [--require-apple-signin] [--expect-clean-marker]
+  - verify-binary (read-only): --path <PATH> [--require-framework <NAME>] [--expect-prod-clean] [--forbid-dev-tools] [--expect-offline]
+  - devices (read-only): [--developer-dir <DIR>] [--profile <FILE>]
+  - device-debug (external): --action <build|install|launch|run> [--project <DIR>] [--scheme zuma] [--configuration Release] [--team-id 2YEYYJX2ER] [--bundle-id com.gamescilite.g.anubischain] [--device <ID>] [--app <DIR>] [--signing-style automatic|manual] [--profile-specifier <SPEC>] [--generic-build]
+  - smoke-check (read-only): [--game zuma] --log-file <FILE> [--extra <MARKER>] [--max-errors 0]
+  - upload-appstore (external): --action <validate|upload|status|list-apps|dry-run> [--ipa <FILE>] [--expected-bundle-id <BUNDLE_ID>] [--api-key <KEY_ID> --api-issuer <ISSUER_ID> --p8-file <FILE> | --apple-id <EMAIL>] [--delivery-id <UUID>] [--wait]
+- examples:
+  - ios-debugger inspect-signing --profile ./anubischain-appstore.mobileprovision --expected-kind app-store --require-apple-signin --keychain --json
+  - ios-debugger verify-export --export-dir ./zuma/.export/ios --proj zuma --stage prod --require-apple-signin --expect-clean-marker --json
+  - ios-debugger devices --json
+  - ios-debugger device-debug --action run --project ./zuma/.export/ios/zuma.xcodeproj --json
+  - ios-debugger __schema

@@ -1,0 +1,27 @@
+[package]
+name = "ios-debugger"
+version = "0.1.0"
+edition = "2024"
+description = "Unified iOS / App Store signing inspector, Xcode export/IPA compliance gate, Mach-O verifier, and real-device debugger"
+license = "MIT"
+
+[dependencies]
+rlit_cli = { path = "../crates/rlit_cli" }
+clap = { version = "4", features = ["cargo", "derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+plist = "1"
+sha2 = "0.10"
+hex = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+panic = "abort"
+strip = true
+opt-level = "z"

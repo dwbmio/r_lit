@@ -30,6 +30,7 @@
 - phone_haul/ — 手机媒体迁移（Android adb+agent 与 iOS AFC/Photos.sqlite，BLAKE3 排重，`yyyy/MM` 归档）
 - textexture/ — 艺术字图片生成（阴影 / 描边 / 渐变 / 发光 / 霓虹）
 - ui-trim/ — 清理 AI 生成 UI 素材的伪透明背景并裁成 tight PNG
+- ios-debugger/ — iOS 签名资产验真（`.mobileprovision`/`.cer`/`.p12`/Keychain）、Xcode/IPA App Store 合规守门、Mach-O/静态库核验、真机 `xcodebuild`+`devicectl` 编译装机拉起、日志冒烟与 `xcrun altool` TestFlight/App Store 上传单二进制；文档：ios-debugger/README.md、ios-debugger/llms.txt
 - crates/murmur/ — P2P 协作库 (iroh-net + Automerge CRDT)
 - crates/rlit_cli/ — 共享 CLI 机器调用契约（`--json` envelope、`__schema`、退出码、`runlog`）
 
