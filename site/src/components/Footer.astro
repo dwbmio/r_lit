@@ -1,0 +1,84 @@
+---
+import { UI, localePath, pick, type Locale } from '@/data/i18n';
+import { REPO_URL } from '@/data/tools';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const featured = ['mj_atlas', 'ui-trim', 'maquette', 'audiogen', 'gamereel', 'looplog'];
+---
+
+<footer class="site-footer">
+  <div class="container">
+    <div class="footer-grid">
+      <div class="footer-col">
+        <a class="brand" href={localePath('/', locale)} style="margin-bottom: 10px;">
+          <img class="brand-mark" src="/favicon.svg" alt="" width="28" height="28" decoding="async" />
+          <span class="brand-name">R_LIT</span>
+        </a>
+        <p style="margin: 0; color: var(--text-dim); font-size: 0.88rem; max-width: 34ch;">
+          {pick(UI.footer.tagline, locale)}
+        </p>
+      </div>
+
+      <div class="footer-col">
+        <h3>{pick(UI.footer.colTools, locale)}</h3>
+        <ul class="footer-links">
+          {
+            featured.map((slug) => (
+              <li>
+                <a href={localePath(`/tools/${slug}/`, locale)}>
+                  <code>{slug}</code>
+                </a>
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3>{pick(UI.footer.colPipeline, locale)}</h3>
+        <ul class="footer-links">
+          <li><a href={localePath('/contract/', locale)}>{pick(UI.nav.contract, locale)}</a></li>
+          <li><a href="/llms.txt">llms.txt (EN)</a></li>
+          <li><a href="/llms_cn.txt">llms_cn.txt (中文)</a></li>
+          <li><a href="/sitemap-index.xml">Sitemap</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3>{pick(UI.footer.colDist, locale)}</h3>
+        <ul class="footer-links">
+          <li>
+            <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+              GitHub Repository ↗
+            </a>
+          </li>
+          <li>
+            <a href="https://hfrog.gamesci-lite.com" target="_blank" rel="noopener noreferrer">
+              HFrog Release Tracker ↗
+            </a>
+          </li>
+          <li>
+            <a
+              href={`${REPO_URL}/blob/main/docs/release.md`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              R2 Release Pipeline ↗
+            </a>
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="footer-bottom">
+      <span>{pick(UI.footer.copyright, locale)}</span>
+      <span>
+        <a href={localePath('/', 'en')}>English</a> · <a href={localePath('/', 'zh')}>简体中文</a>
+      </span>
+    </div>
+  </div>
+</footer>

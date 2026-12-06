@@ -1,0 +1,191 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import GameStage from '@/components/GameStage';
+import QuickInstall from '@/components/QuickInstall';
+import ToolCatalog, { type ToolCardItem } from '@/components/ToolCatalog';
+import ContractExplorer from '@/components/ContractExplorer';
+import { UI, localePath, pick, type Locale } from '@/data/i18n';
+import { GAME_TOOLS, REPO_URL } from '@/data/tools';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const siteOrigin = (Astro.site?.toString() || 'https://rlit.gamesci-lite.com').replace(/\/$/, '');
+
+const catalogItems: ToolCardItem[] = GAME_TOOLS.map((tool) => ({
+  slug: tool.slug,
+  dir: tool.dir,
+  name: tool.name,
+  version: tool.version,
+  category: tool.category,
+  accent: tool.accent,
+  installKind: tool.installKind,
+  installCmd: tool.installCmd,
+  contractV1: tool.contractV1,
+  engines: tool.engines,
+  metric: pick(tool.metric, locale),
+  tagline: pick(tool.tagline, locale),
+  searchHaystack: [
+    tool.name,
+    tool.binary,
+    tool.tagline.en,
+    tool.tagline.zh,
+    tool.metric.en,
+    tool.metric.zh,
+    ...tool.engines,
+    ...tool.techStack,
+    ...tool.outputs,
+  ]
+    .join(' ')
+    .toLowerCase(),
+}));
+
+const title =
+  locale === 'zh'
+    ? 'R_LIT — 面向游戏开发的纯 Rust 独立二进制工具集'
+    : 'R_LIT — Fast, Deterministic Rust Binaries for Game Development';
+
+const description =
+  locale === 'zh'
+    ? '专为游戏研发打造的轻量级 Rust 独立二进制套件：精灵图集 mj_atlas、AI UI 清洗 ui-trim、艺术字 textexture、Low-Poly 建模 maquette、程序化音效 audiogen、1,113 fps 回放渲染 gamereel 与小游戏 AI 调试 looplog。'
+    : 'Lean standalone Rust binaries purpose-built for game development: sprite atlas packing (mj_atlas), AI UI cleanup (ui-trim), art-text/BMFont (textexture), low-poly 3D forging (maquette), procedural SFX (audiogen), 1,113 fps replay video rendering (gamereel), and AI debug loops (looplog).';
+
+const keywords =
+  'Rust game dev CLI, sprite atlas packer, Godot atlas, Bevy low-poly modeling, procedural game SFX, game UI trim PNG, BMFont generator, game replay video CUDA, rlit_cli, llms.txt';
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareSourceCode',
+  name: 'R_LIT',
+  description,
+  codeRepository: REPO_URL,
+  programmingLanguage: 'Rust',
+  url: `${siteOrigin}${localePath('/', locale)}`,
+  hasPart: GAME_TOOLS.map((tool) => ({
+    '@type': 'SoftwareApplication',
+    name: tool.name,
+    softwareVersion: tool.version,
+    applicationCategory: 'DeveloperApplication',
+    operatingSystem: tool.platforms.join(', '),
+    description: pick(tool.tagline, locale),
+    url: `${siteOrigin}${localePath(`/tools/${tool.slug}/`, locale)}`,
+  })),
+};
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  keywords={keywords}
+  locale={locale}
+  jsonLd={jsonLd}
+>
+  <section class="hero">
+    <div class="container">
+      <div class="hero-grid">
+        <div>
+          <div class="hero-badge">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span>{pick(UI.hero.badge, locale)}</span>
+          </div>
+
+          <h1 class="hero-title">
+            {pick(UI.hero.titleLine1, locale)}<br />
+            <span class="gradient-text">{pick(UI.hero.titleAccent, locale)}</span>
+          </h1>
+
+          <p class="hero-subtitle">{pick(UI.hero.subtitle, locale)}</p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#tools">
+              {pick(UI.hero.ctaExplore, locale)} ↓
+            </a>
+            <a class="btn btn-secondary" href={localePath('/contract/', locale)}>
+              {pick(UI.hero.ctaContract, locale)}
+            </a>
+          </div>
+
+          <QuickInstall client:load locale={locale} />
+        </div>
+
+        <div>
+          <GameStage client:load locale={locale} />
+        </div>
+      </div>
+
+      <div class="stats-strip">
+        {
+          UI.hero.stats.map((stat) => (
+            <div class="stat-card">
+              <div class="stat-val">{stat.value}</div>
+              <div class="stat-label">{pick(stat.label, locale)}</div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section id="pipeline" class="section">
+    <div class="container">
+      <div class="section-header">
+        <div class="eyebrow">{pick(UI.pillars.eyebrow, locale)}</div>
+        <h2 class="section-title">{pick(UI.pillars.title, locale)}</h2>
+      </div>
+
+      <div class="pillars-grid">
+        {
+          UI.pillars.items.map((item) => (
+            <div class="pillar-card">
+              <span class="pillar-code">{item.code}</span>
+              <h3 class="pillar-title">{pick(item.title, locale)}</h3>
+              <p class="pillar-desc">{pick(item.desc, locale)}</p>
+              <div class="pillar-tools">
+                {item.tools.map((slug) => (
+                  <a class="mini-tag" href={localePath(`/tools/${slug}/`, locale)}>
+                    {slug}
+                  </a>
+                ))}
+              </div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section id="tools" class="section">
+    <div class="container">
+      <div class="section-header">
+        <div class="eyebrow">{pick(UI.catalog.eyebrow, locale)}</div>
+        <h2 class="section-title">{pick(UI.catalog.title, locale)}</h2>
+        <p class="section-sub">{pick(UI.catalog.subtitle, locale)}</p>
+      </div>
+
+      <ToolCatalog client:visible locale={locale} items={catalogItems} />
+    </div>
+  </section>
+
+  <section id="contract" class="section">
+    <div class="container">
+      <div class="section-header">
+        <div class="eyebrow">{pick(UI.contractSection.eyebrow, locale)}</div>
+        <h2 class="section-title">{pick(UI.contractSection.title, locale)}</h2>
+        <p class="section-sub">{pick(UI.contractSection.subtitle, locale)}</p>
+      </div>
+
+      <ContractExplorer client:visible locale={locale} />
+
+      <div style="margin-top: 18px; display: flex; flex-wrap: wrap; gap: 12px;">
+        <a class="btn btn-secondary btn-sm" href={localePath('/contract/', locale)}>
+          {pick(UI.contractSection.cta, locale)} →
+        </a>
+        <a class="btn btn-secondary btn-sm" href={locale === 'zh' ? '/llms_cn.txt' : '/llms.txt'}>
+          {locale === 'zh' ? '获取站点 llms_cn.txt' : 'Fetch /llms.txt for Agents'}
+        </a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

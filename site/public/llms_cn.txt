@@ -1,0 +1,21 @@
+﻿# R_LIT — 面向游戏开发的 Rust 独立二进制工具集
+
+- 定位: 面向游戏研发管线的高速、确定性 Rust CLI 与桌面引擎工具集（覆盖 2D/UI 资产、3D Low-Poly 建模、程序化音频、协议回放视频渲染与 AI 自主联调）
+- 仓库: https://github.com/dwbmio/r_lit
+- 一键安装: https://r2.gamesci-lite.com/r_lit/<tool>/install.sh
+- 制品中心: https://hfrog.gamesci-lite.com/api/release/softwares/<tool>
+- 统一契约: crates/rlit_cli（contract v1：全局 --json 信封、__schema 导出、0-5 退出码、<output>.log 边车日志）
+
+## 核心游戏开发工具
+
+- mj_atlas (v0.6.1): 游戏级精灵图集打包工具，支持 UV-stable 增量构建、earcut 多边形 mesh、Godot SDK 及可选 GUI 浏览器。
+- ui-trim (v0.2.0): 纯 Rust 清理 AI 生成 UI 素材的伪透明背景、棋盘格与红色裁切线，输出带 padding 的 tight RGBA PNG。
+- textexture (v0.2.0): 基于 tiny-skia + cosmic-text 的游戏艺术字与 BMFont 图集生成器（阴影/描边/渐变/发光/霓虹）。
+- img_resize (v0.4.0): 本地离线多线程贴图缩放与通道优化工具，支持 $engine_$channel.yml 引擎渠道预设。
+- maquette (v0.1.1): 基于 Bevy 0.18 的 Kit 风格 Low-Poly 3D 建模工具，GUI + 无头 CLI 双模，导出 glTF/GLB/OBJ 与 2D 精灵。
+- mpreview: Godot 实时渲染 3D 模型预览器，支持与 Blender 相机参数对齐截图对比。
+- deskpet (v0.1.1): 基于 Bevy 0.18 + Spine 的无边框透明置顶 3D 桌面宠物，支持系统托盘与程序化史莱姆回退。
+- audiogen (v0.1.0): 纯 Rust 游戏音频管线，支持离线程序化 SFX 合成、MP3/WAV/FLAC 编码与 SSH 异步音乐/语音任务。
+- gamereel: 基于 CUDA + NVENC + FFmpeg 的游戏协议回放短视频渲染引擎，RTX 3060 实测 1,113 fps、0 MB 显存泄漏、VMAF 97.48。
+- looplog (v0.2.0): 本地 SQLite 24h 日志摄入与多列时间轴视图，专为小游戏/微信开发者工具 AI 自主调试闭环打造。
+- wasm-debugger (v0.1.0): 纯 Rust 微信小游戏与 WASM 渠道包统一调试工具，一站覆盖静态出货守门、原生 Brotli WASM/PCK 校验、9421 局域网日志收集、启动冒烟与微信真机预览/内存诊断。

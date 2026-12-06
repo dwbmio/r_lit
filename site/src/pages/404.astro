@@ -1,0 +1,23 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+---
+
+<BaseLayout
+  title="404 — Page Not Found | R_LIT"
+  description="The requested R_LIT game-dev binary page was not found."
+  locale="en"
+>
+  <section class="section" style="text-align: center; padding: 96px 0;">
+    <div class="container">
+      <div class="eyebrow">EXIT CODE 3 · INPUT NOT FOUND</div>
+      <h1 class="hero-title" style="margin-bottom: 12px;">404</h1>
+      <p class="hero-subtitle" style="margin: 0 auto 24px;">
+        This route does not exist in the R_LIT game-dev suite.
+      </p>
+      <div style="display: flex; justify-content: center; gap: 12px;">
+        <a class="btn btn-primary" href="/">Back to Home</a>
+        <a class="btn btn-secondary" href="/zh/">返回中文首页</a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

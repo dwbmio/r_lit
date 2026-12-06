@@ -1,0 +1,15 @@
+---
+import ToolDetailView from '@/components/ToolDetailView.astro';
+import { GAME_TOOLS } from '@/data/tools';
+
+export function getStaticPaths() {
+  return GAME_TOOLS.map((tool) => ({
+    params: { slug: tool.slug },
+    props: { tool },
+  }));
+}
+
+const { tool } = Astro.props;
+---
+
+<ToolDetailView tool={tool} locale="zh" />

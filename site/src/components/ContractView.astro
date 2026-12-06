@@ -1,0 +1,111 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import ContractExplorer from '@/components/ContractExplorer';
+import { localePath, type Locale } from '@/data/i18n';
+import { GAME_TOOLS, REPO_URL } from '@/data/tools';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const contractTools = GAME_TOOLS.filter((t) => t.contractV1);
+
+const title =
+  locale === 'zh'
+    ? 'rlit_cli 机器调用契约 v1 (--json & __schema) | R_LIT'
+    : 'rlit_cli Machine-Call Contract v1 (--json & __schema) | R_LIT';
+
+const description =
+  locale === 'zh'
+    ? 'R_LIT 全部游戏 CLI 二进制共享 crates/rlit_cli 契约：统一 --json 信封、__schema JSON Schema 导出、0–5 退出码与 <output>.log 边车日志。'
+    : 'Shared crates/rlit_cli machine-call contract across R_LIT game-dev CLI binaries: single --json envelope, __schema JSON Schema export, exit codes 0-5, and <output>.log sidecar runlogs.';
+---
+
+<BaseLayout title={title} description={description} locale={locale}>
+  <section class="detail-hero">
+    <div class="container">
+      <div style="margin-bottom: 14px;">
+        <a class="text-link" href={localePath('/', locale)}>
+          {locale === 'zh' ? '← 返回首页' : '← Back to Home'}
+        </a>
+      </div>
+
+      <div class="eyebrow">CRATES/RLIT_CLI · CONTRACT V1</div>
+      <h1 class="hero-title" style="margin-bottom: 12px;">
+        {locale === 'zh' ? '面向 AI Agent 与 CI 的统一机器契约' : 'Deterministic Machine-Call Contract'}
+      </h1>
+      <p class="hero-subtitle" style="max-width: 72ch;">
+        {locale === 'zh'
+          ? '游戏资产构建经常由 CI、Godot/Unity 编辑器插件和 AI Agent（Claude Code / Codex）串联调用。所有接入 crates/rlit_cli 的二进制都保证非交互运行、stdout 仅输出单个 JSON 信封、并自动落盘带时间戳的 <output>.log 边车排障日志。'
+          : 'Game asset pipelines are orchestrated by CI runners, engine hooks, and AI coding agents. Every binary backed by crates/rlit_cli runs strictly non-interactively, prints exactly one JSON envelope to stdout under --json, and flushes diagnostic logs to a sidecar <output>.log file.'}
+      </p>
+
+      <div style="margin: 24px 0;">
+        <ContractExplorer client:load locale={locale} />
+      </div>
+
+      <div class="detail-grid" style="margin-top: 24px;">
+        <div class="panel">
+          <h2>{locale === 'zh' ? '核心保障' : 'Core Guarantees'}</h2>
+          <ul class="check-list">
+            <li>
+              {locale === 'zh'
+                ? '全局 --json：无论成功、参数错误还是部分失败，stdout 永远是唯一合法的 JSON 信封；人类日志全部走 stderr。'
+                : 'Global --json flag: stdout emits exactly one valid JSON envelope on success, usage error, or partial failure; human logs route to stderr.'}
+            </li>
+            <li>
+              {locale === 'zh'
+                ? 'artifacts[] 回执：所有写出的图集、PNG、GLB、音频文件自动附带绝对路径、字节大小与 sha256，执行器无需正则解析日志。'
+                : 'artifacts[] receipts: every written PNG, atlas, GLB, or audio file reports absolute path, byte size, role, and sha256 checksum.'}
+            </li>
+            <li>
+              {locale === 'zh'
+                ? '__schema 自省：执行 <tool> __schema 即可获得 Draft 2020-12 JSON Schema 与 x-cli / x-effects / x-env 元数据。'
+                : '__schema introspection: run <tool> __schema for JSON Schema Draft 2020-12 plus x-cli, x-effects, and x-env metadata.'}
+            </li>
+            <li>
+              {locale === 'zh'
+                ? '边车日志 rlit_cli::runlog：内存全级别缓冲，退出时落盘 <output>.log（RFC3339 时间戳），排障一步直达。'
+                : 'Sidecar runlog: full-level buffered diagnostics flush cleanly to <output>.log with RFC3339 timestamps for instant post-mortems.'}
+            </li>
+          </ul>
+        </div>
+
+        <aside class="panel">
+          <h2>{locale === 'zh' ? '已接入的游戏工具' : 'Adopted Game-Dev CLIs'}</h2>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px;">
+            {
+              contractTools.map((t) => (
+                <a class={`badge badge-${t.accent}`} href={localePath(`/tools/${t.slug}/`, locale)}>
+                  {t.name}
+                </a>
+              ))
+            }
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            <a
+              class="text-link"
+              href={`${REPO_URL}/blob/main/docs/cli-contract.md`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              docs/cli-contract.md ↗
+            </a>
+            <a
+              class="text-link"
+              href={`${REPO_URL}/tree/main/crates/rlit_cli`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              crates/rlit_cli ↗
+            </a>
+            <a class="text-link" href={locale === 'zh' ? '/llms_cn.txt' : '/llms.txt'}>
+              {locale === 'zh' ? '/llms_cn.txt (站点机器摘要)' : '/llms.txt (Site Agent Index)'}
+            </a>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

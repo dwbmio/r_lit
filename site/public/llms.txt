@@ -1,0 +1,21 @@
+# R_LIT - Rust Game-Dev Binary Suite
+
+- purpose: Fast, deterministic Rust CLI tools and companion engine utilities built specifically for game development pipelines (2D/UI assets, 3D low-poly modeling, procedural audio, replay video rendering, and AI debug loops)
+- repository: https://github.com/dwbmio/r_lit
+- install_base: https://r2.gamesci-lite.com/r_lit/<tool>/install.sh
+- release_tracker: https://hfrog.gamesci-lite.com/api/release/softwares/<tool>
+- shared_contract: crates/rlit_cli (contract v1: global --json envelope, __schema JSON Schema export, exit codes 0-5, sidecar <output>.log)
+
+## Game-Dev Tools
+
+- mj_atlas (v0.6.1): Game-ready sprite & texture atlas packer with crunch bin packing, earcut polygon meshes, UV-stable incremental builds, Godot MeshInstance2D SDK, and optional egui/wgpu GUI.
+- ui-trim (v0.2.0): Pure-Rust AI-generated UI PNG cleaner; strips pseudo-transparent mattes, checkerboards, and red crop guide lines into tight padded RGBA PNGs.
+- textexture (v0.2.0): Stylized game art-text & BMFont atlas generator powered by tiny-skia and cosmic-text (shadow, stroke, gradient, glow, neon).
+- img_resize (v0.4.0): Multi-threaded offline game texture optimizer with $engine_$channel.yml best-practice presets (PNG/JPG/WebP).
+- maquette (v0.1.1): Kit-based low-poly 3D asset forge with Bevy 0.18 GUI and headless maquette-cli exporting glTF/GLB/OBJ and 2D sprites.
+- mpreview: Godot gl_compatibility interactive 3D model previewer with matching Blender camera comparison shots.
+- deskpet (v0.1.1): Frameless transparent always-on-top Bevy 0.18 + Spine 3D desktop mascot with system tray and procedural slime fallback.
+- audiogen (v0.1.0): Pure-Rust game audio pipeline with offline procedural SFX synthesis, MP3/WAV/FLAC encoding, and async MiniMax jobs over SSH.
+- gamereel: CUDA + NVENC + FFmpeg game protocol replay renderer hitting 1,113 fps on RTX 3060 with 0 MB VRAM leak and VMAF 97.48.
+- looplog (v0.2.0): Local SQLite 24h log intake, multi-column timeline viewer, and WeChat Mini Program AI autonomous debug loop CLI.
+- wasm-debugger (v0.1.0): Unified pure-Rust WASM & WeChat Mini-Game static release gate, native Brotli WASM/PCK verifier, 9421 HTTP/LAN log collector, boot smoke checker, and real-device DevTools preview/memprobe debugger.

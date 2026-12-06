@@ -1,0 +1,63 @@
+---
+import { UI, localePath, pick, switchLocalePath, type Locale } from '@/data/i18n';
+import { REPO_URL } from '@/data/tools';
+
+interface Props {
+  locale: Locale;
+  pathname: string;
+}
+
+const { locale, pathname } = Astro.props;
+const homeHref = localePath('/', locale);
+const toolsHref = `${homeHref}#tools`;
+const pipelineHref = `${homeHref}#pipeline`;
+const contractHref = localePath('/contract/', locale);
+const llmsHref = locale === 'zh' ? '/llms_cn.txt' : '/llms.txt';
+const enSwitchHref = switchLocalePath(pathname, 'en');
+const zhSwitchHref = switchLocalePath(pathname, 'zh');
+const isContract = pathname.includes('/contract');
+---
+
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand" href={homeHref} aria-label="R_LIT Home">
+      <img class="brand-mark" src="/favicon.svg" alt="" width="30" height="30" decoding="async" />
+      <span class="brand-name">R_LIT</span>
+      <span class="brand-tag">{pick(UI.brandTag, locale)}</span>
+    </a>
+
+    <nav class="nav-links" aria-label="Primary">
+      <a class="nav-link" href={toolsHref}>{pick(UI.nav.tools, locale)}</a>
+      <a class="nav-link nav-link-hide-sm" href={pipelineHref}>{pick(UI.nav.pipeline, locale)}</a>
+      <a class={`nav-link ${isContract ? 'active' : ''}`} href={contractHref}>
+        {pick(UI.nav.contract, locale)}
+      </a>
+      <a class="nav-link nav-link-hide-sm" href={llmsHref}>{pick(UI.nav.llms, locale)}</a>
+      <a
+        class="nav-link nav-link-hide-sm"
+        href={REPO_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {pick(UI.nav.github, locale)} ↗
+      </a>
+
+      <div class="lang-switch" aria-label="Language switcher">
+        <a
+          class={`lang-btn ${locale === 'en' ? 'active' : ''}`}
+          href={enSwitchHref}
+          hreflang="en"
+        >
+          EN
+        </a>
+        <a
+          class={`lang-btn ${locale === 'zh' ? 'active' : ''}`}
+          href={zhSwitchHref}
+          hreflang="zh-Hans"
+        >
+          中文
+        </a>
+      </div>
+    </nav>
+  </div>
+</header>

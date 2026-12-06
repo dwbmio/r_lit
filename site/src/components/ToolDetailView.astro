@@ -1,0 +1,240 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import CopyCode from '@/components/CopyCode';
+import { UI, localePath, pick, type Locale } from '@/data/i18n';
+import {
+  CATEGORY_META,
+  GAME_TOOLS,
+  HFROG_BASE,
+  REPO_URL,
+  type GameTool,
+} from '@/data/tools';
+
+interface Props {
+  tool: GameTool;
+  locale: Locale;
+}
+
+const { tool, locale } = Astro.props;
+const siteOrigin = (Astro.site?.toString() || 'https://rlit.gamesci-lite.com').replace(/\/$/, '');
+const idx = GAME_TOOLS.findIndex((t) => t.slug === tool.slug);
+const prev = GAME_TOOLS[(idx - 1 + GAME_TOOLS.length) % GAME_TOOLS.length];
+const next = GAME_TOOLS[(idx + 1) % GAME_TOOLS.length];
+
+const title = `${tool.name} — ${pick(tool.tagline, locale)} | R_LIT`;
+const description = pick(tool.summary, locale);
+const keywords = [tool.name, tool.binary, ...tool.engines, ...tool.techStack, 'Rust', 'R_LIT'].join(', ');
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: tool.name,
+  softwareVersion: tool.version,
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: tool.platforms.join(', '),
+  description,
+  url: `${siteOrigin}${localePath(`/tools/${tool.slug}/`, locale)}`,
+  codeRepository: `${REPO_URL}/tree/main/${tool.dir}`,
+  offers: {
+    '@type': 'Offer',
+    price: '0',
+    priceCurrency: 'USD',
+  },
+};
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  keywords={keywords}
+  locale={locale}
+  jsonLd={jsonLd}
+>
+  <section class="detail-hero">
+    <div class="container">
+      <div style="margin-bottom: 16px;">
+        <a class="text-link" href={localePath('/#tools', locale)}>
+          {pick(UI.toolDetail.back, locale)}
+        </a>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px;">
+        <span class={`badge badge-${tool.accent}`}>
+          {pick(CATEGORY_META[tool.category].label, locale)}
+        </span>
+        <span class={`badge badge-${tool.accent}`}>{pick(tool.metric, locale)}</span>
+        <span class="badge badge-muted">v{tool.version}</span>
+        {
+          tool.contractV1 && (
+            <span class="badge badge-emerald">{pick(UI.toolDetail.contractBadge, locale)}</span>
+          )
+        }
+      </div>
+
+      <h1 class="hero-title" style="margin-bottom: 12px;">
+        <code>{tool.name}</code>
+      </h1>
+      <p class="hero-subtitle" style="max-width: 72ch;">
+        {pick(tool.summary, locale)}
+      </p>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px;">
+        <a
+          class="btn btn-primary btn-sm"
+          href={`${REPO_URL}/tree/main/${tool.dir}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {pick(UI.toolDetail.sourceBtn, locale)} ↗
+        </a>
+        <a
+          class="btn btn-secondary btn-sm"
+          href={`${REPO_URL}/blob/main/${tool.dir}/${locale === 'zh' ? 'llms_cn.txt' : 'llms.txt'}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {pick(UI.toolDetail.llmsBtn, locale)} ↗
+        </a>
+        {
+          tool.installKind === 'r2' && (
+            <a
+              class="btn btn-secondary btn-sm"
+              href={`${HFROG_BASE}/${tool.slug}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {pick(UI.toolDetail.hfrogBtn, locale)} ↗
+            </a>
+          )
+        }
+      </div>
+
+      <div class="detail-grid">
+        <div>
+          <div class="panel">
+            <h2>{pick(UI.toolDetail.installTitle, locale)}</h2>
+            <div class="cmd-item">
+              <div class="cmd-label">
+                {
+                  tool.installKind === 'r2'
+                    ? locale === 'zh'
+                      ? '一键安装预编译二进制（Cloudflare R2）'
+                      : 'One-line pre-built binary install (Cloudflare R2)'
+                    : tool.installKind === 'godot'
+                      ? locale === 'zh'
+                        ? '使用 Godot 直接运行预览器'
+                        : 'Launch directly with Godot'
+                      : locale === 'zh'
+                        ? '本地从源码编译发布版'
+                        : 'Build release binary from source'
+                }
+              </div>
+              <CopyCode client:load code={tool.installCmd} locale={locale} />
+            </div>
+
+            {
+              tool.buildCmd !== tool.installCmd && (
+                <div class="cmd-item">
+                  <div class="cmd-label">
+                    {locale === 'zh' ? '源码构建命令' : 'Build from source'}
+                  </div>
+                  <CopyCode client:visible code={tool.buildCmd} locale={locale} />
+                </div>
+              )
+            }
+          </div>
+
+          <div class="panel">
+            <h2>{pick(UI.toolDetail.commandsTitle, locale)}</h2>
+            {
+              tool.commands.map((item) => (
+                <div class="cmd-item">
+                  <div class="cmd-label">{pick(item.label, locale)}</div>
+                  <CopyCode client:visible code={item.cmd} locale={locale} />
+                </div>
+              ))
+            }
+          </div>
+
+          <div class="panel">
+            <h2>{pick(UI.toolDetail.highlightsTitle, locale)}</h2>
+            <ul class="check-list">
+              {tool.highlights.map((h) => <li>{pick(h, locale)}</li>)}
+            </ul>
+          </div>
+        </div>
+
+        <aside>
+          <div class="panel">
+            <h2>{pick(UI.toolDetail.specsTitle, locale)}</h2>
+            <div class="spec-row">
+              <span class="spec-key">binary</span>
+              <span class="spec-val">{tool.binary}</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">version</span>
+              <span class="spec-val">v{tool.version}</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">platforms</span>
+              <span class="spec-val">{tool.platforms.join(', ')}</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">engines</span>
+              <span class="spec-val">{tool.engines.join(', ')}</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">outputs</span>
+              <span class="spec-val">{tool.outputs.join(', ')}</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">stack</span>
+              <span class="spec-val">{tool.techStack.join(' · ')}</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">contract</span>
+              <span class="spec-val">{tool.contractV1 ? 'rlit_cli v1' : 'standalone'}</span>
+            </div>
+          </div>
+
+          {
+            tool.contractV1 && (
+              <div class="panel">
+                <h2>{locale === 'zh' ? 'AI Agent 快速自省' : 'AI Agent Discovery'}</h2>
+                <p style="margin: 0 0 10px; font-size: 0.86rem; color: var(--text-dim);">
+                  {locale === 'zh'
+                    ? '运行隐藏子命令 __schema 获取所有参数的 JSON Schema 与输入/输出语义：'
+                    : 'Run the hidden __schema subcommand to inspect JSON Schema arguments and side-effect metadata:'}
+                </p>
+                <CopyCode
+                  client:visible
+                  code={`${tool.binary.split(' / ').pop()} __schema`}
+                  locale={locale}
+                />
+              </div>
+            )
+          }
+        </aside>
+      </div>
+
+      <nav class="pager" aria-label="Tool navigation">
+        <a class="pager-card" href={localePath(`/tools/${prev.slug}/`, locale)}>
+          <div style="font-size: 0.74rem; color: var(--text-muted); font-family: var(--font-mono);">
+            ← {pick(UI.toolDetail.prevTool, locale)}
+          </div>
+          <div style="font-family: var(--font-mono); font-weight: 800; margin-top: 4px;">
+            {prev.name}
+          </div>
+        </a>
+        <a class="pager-card" href={localePath(`/tools/${next.slug}/`, locale)} style="text-align: right;">
+          <div style="font-size: 0.74rem; color: var(--text-muted); font-family: var(--font-mono);">
+            {pick(UI.toolDetail.nextTool, locale)} →
+          </div>
+          <div style="font-family: var(--font-mono); font-weight: 800; margin-top: 4px;">
+            {next.name}
+          </div>
+        </a>
+      </nav>
+    </div>
+  </section>
+</BaseLayout>
