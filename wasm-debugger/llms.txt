@@ -1,0 +1,21 @@
+# wasm-debugger
+
+- crate: wasm-debugger (r_lit/wasm-debugger)
+- binary: wasm-debugger
+- version: 0.1.0
+- contract: rlit_cli v1 (`--json` single envelope, `__schema` introspection, exit codes 0-5)
+- build: cd wasm-debugger && cargo build --release
+- purpose: Unified pure-Rust binary for WASM / WeChat Mini-Game static release gating, HTTP console log collection, boot smoke checking, and WeChat DevTools real-device preview/debug.
+- commands:
+  - verify-package (read-only): --pkg-dir <DIR> --game <GAME> [--hotupdate-dir <DIR>] [--prod] [--expect-offline] [--first-launch-max-mib <MIB>]
+  - verify-wasm (read-only): --file <FILE> --game <GAME> [--marker <TEXT>] [--expect-offline] [--forbid-dev-tools] [--expect-prod-clean]
+  - verify-pck (read-only): --file <FILE> [--max-br-mib <MIB>] [--max-raw-mib <MIB>]
+  - log-server (external): [--port 9421] [--allow-lan] [--duration-secs 0] [--output-log <FILE>]
+  - smoke-check (external): --game <GAME> [--port 9421 | --log-file <FILE>] [--extra <MARKER>] [--max-errors 0]
+  - device-debug (external): --action <preview|auto-preview|reload|open|auto|upload|probe-mem> [--project-dir <DIR>] [--qr-output <FILE>] [--log-port 9421]
+- examples:
+  - wasm-debugger verify-package --pkg-dir ./wx-pkg --game zuma --json
+  - wasm-debugger verify-wasm --file ./subpkg_engine/godot.wasm.br --game zuma --forbid-dev-tools --expect-prod-clean --json
+  - wasm-debugger smoke-check --game zuma --port 9421 --json
+  - wasm-debugger device-debug --action preview --project-dir ./wx-pkg --qr-output ./qr.png --json
+  - wasm-debugger __schema

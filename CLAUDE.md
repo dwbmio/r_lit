@@ -25,7 +25,12 @@ R_LIT 是一个中长期演进的 Rust CLI 工具与桌面工程集合仓库。�
 | `phone_haul/` | 手机照片/视频迁移：Android（adb + 设备端 agent）与 iOS（AFC / Photos.sqlite）双栈；并行流 + 魔数判型 + 两级 BLAKE3 排重 + 按时间归档 |
 | `textexture/` | 艺术字图片生成（阴影/描边/渐变/发光/霓虹） |
 | `ui-trim/` | 清理 AI 生成 UI 素材的伪透明背景并裁成 tight PNG |
-| `ios-debugger/` | iOS 签名资产验真、Xcode/IPA App Store 合规守门、Mach-O/静态库核验、真机 `xcodebuild`+`devicectl` 编译装机拉起、运行日志冒烟与 `xcrun altool` App Store/TestFlight 上传统一二进制 |
+| `wasm-debugger/` | WASM / 微信小游戏渠道包统一调试与真机验证二进制（静态守门 / 原生 Brotli WASM & PCK 校验 / 9421 日志收集 / 启动冒烟 / 微信真机预览与 `[memprobe]` 内存诊断） |
+| `ios-debugger/` | iOS 签名资产验真、Xcode/IPA App Store 合规守门、Mach-O/静态库核验、真机 `xcodebuild`+`devicectl` 编译装机拉起与运行日志冒烟统一二进制 |
+| `ios-release/` | App Store Connect 官方 API 提审与元数据/截屏/版本发布统一二进制 |
+| `gp-release/` | Google Play Android Publisher API v3 提审与零依赖纯 Rust AAB 门禁（16KB/targetSdk/证书指纹/Prod纯净）统一二进制 |
+| `wx-release/` | 微信小游戏渠道包发布、提审与版本管理统一二进制 |
+| `wasm-release/` | Web / H5 / 小游戏 WASM 渠道构建校验与发布统一二进制 |
 | `crates/murmur/` | P2P 协作库 |
 | `crates/rlit_cli/` | 共享 CLI 机器调用契约（JSON envelope、`__schema`、退出码、`runlog` 双 sink 日志） |
 

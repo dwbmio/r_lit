@@ -1,0 +1,30 @@
+[package]
+name = "ios-release"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-Rust App Store Connect official API v1 release automation CLI (Bundle ID, metadata, screenshots, territories, build upload, review submission) + explicit manual web-UI handoff checklist"
+license = "MIT"
+
+[dependencies]
+rlit_cli = { path = "../crates/rlit_cli" }
+clap = { version = "4", features = ["cargo", "derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+base64 = "0.22"
+md-5 = "0.10"
+sha2 = "0.10"
+hex = "0.4"
+png = "0.17"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+panic = "abort"
+strip = true
+opt-level = "z"
