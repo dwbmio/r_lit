@@ -31,13 +31,25 @@ pub async fn run_investigation(
     let is_review_q = looks_like_review_or_overview_question(question);
     let explicit_files = extract_file_paths(question);
 
+    let default_branch_name = cfg
+        .repos
+        .iter()
+        .find(|r| r.name == repo)
+        .map(|r| r.default_branch.as_str())
+        .unwrap_or("main");
     let mut effective_branch = branch.to_string();
     let mut known_branches = Vec::new();
-    if is_commit_q || is_diff_q || question.contains('/') || question.contains("main") {
+    if is_commit_q
+        || is_diff_q
+        || question.contains('/')
+        || question.contains("main")
+        || question.contains("master")
+        || question.contains(default_branch_name)
+    {
         if let Ok(branches) = git.list_branches(repo).await {
             let allowed: Vec<_> = branches
                 .into_iter()
-                .filter(|b| acl.allows_branch(&b.name))
+                .filter(|b| acl.allows_repo_branch(repo, &b.name))
                 .collect();
             if let Some(mentioned) = allowed
                 .iter()
@@ -152,7 +164,15 @@ pub async fn run_investigation(
         }
 
         if is_review_q && files.is_empty() {
-            for overview_path in ["AGENTS.md", "package.json", "Cargo.toml", "README.md"] {
+            for overview_path in [
+                "AGENTS.md",
+                "package.json",
+                "Cargo.toml",
+                "README.md",
+                "README_CN.md",
+                "vite.config.ts",
+                "tsconfig.json",
+            ] {
                 if files.len() >= 2 {
                     break;
                 }
@@ -223,7 +243,10 @@ pub async fn run_investigation(
                 .or_else(|| {
                     known_branches_clone
                         .iter()
-                        .find(|b| b.name == "main" && b.name != eff_branch_clone)
+                        .find(|b| {
+                            (b.name == default_branch_name || b.name == "main" || b.name == "master")
+                                && b.name != eff_branch_clone
+                        })
                 })
             {
                 if let Ok(d) = index

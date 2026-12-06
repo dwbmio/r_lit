@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use distill_git::{RepoConfigSpec, wildcard_match};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -211,6 +212,15 @@ pub struct RepoEntry {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Optional repo role: e.g. `"backend"` (default), `"frontend"`, `"fullstack"`, `"shared"`.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// Human & AI readable remark explaining this repo's responsibilities and when to consult it.
+    #[serde(default)]
+    pub note: String,
+    /// Marks this repo as the default primary repository (sorted first in `ListRepos`).
+    #[serde(default)]
+    pub primary: bool,
     pub remote_url: Option<String>,
     pub local_path: Option<PathBuf>,
     #[serde(default = "default_branch")]
@@ -239,6 +249,9 @@ impl From<&RepoEntry> for RepoConfigSpec {
         Self {
             name: entry.name.clone(),
             description: entry.description.clone(),
+            role: entry.role.clone(),
+            note: entry.note.clone(),
+            primary: entry.primary,
             remote_url: entry.remote_url.clone(),
             local_path: entry.local_path.clone(),
             default_branch: entry.default_branch.clone(),
@@ -256,6 +269,9 @@ pub struct ClientAcl {
     pub allowed_repos: Vec<String>,
     #[serde(default = "default_star")]
     pub allowed_branches: Vec<String>,
+    /// Optional per-repo branch allowlist override (falls back to `allowed_branches` when absent).
+    #[serde(default)]
+    pub allowed_repo_branches: BTreeMap<String, Vec<String>>,
     /// Whether this client is permitted to trigger remote `git fetch` via FetchRepo.
     #[serde(default = "default_can_fetch")]
     pub can_fetch: bool,
@@ -291,6 +307,7 @@ impl ServerConfig {
                 label: "dev-open".into(),
                 allowed_repos: vec!["*".into()],
                 allowed_branches: vec!["*".into()],
+                allowed_repo_branches: BTreeMap::new(),
                 can_fetch: true,
             });
         }
@@ -307,6 +324,14 @@ impl ClientAcl {
         self.allowed_branches
             .iter()
             .any(|p| wildcard_match(p, branch))
+    }
+
+    pub fn allows_repo_branch(&self, repo: &str, branch: &str) -> bool {
+        if let Some(patterns) = self.allowed_repo_branches.get(repo) {
+            patterns.iter().any(|p| wildcard_match(p, branch))
+        } else {
+            self.allows_branch(branch)
+        }
     }
 }
 
@@ -334,5 +359,51 @@ can_fetch = false
         assert_eq!(cfg.repos[0].fetch_interval_secs, 0);
         assert!(cfg.clients[0].can_fetch);
         assert!(!cfg.clients[1].can_fetch);
+    }
+
+    #[test]
+    fn parses_multi_repo_roles_notes_and_per_repo_branch_acl() {
+        let raw = r#"
+[[repos]]
+name = "twosite"
+role = "backend"
+primary = true
+description = "Backend API"
+note = "后端核心服务，常规问题默认查本仓"
+local_path = "/tmp/twosite.git"
+default_branch = "main"
+allowed_branches = ["main", "dev/*"]
+
+[[repos]]
+name = "solutionhub"
+role = "frontend"
+description = "Frontend Web"
+note = "前端页面与组件，仅在明确涉及前端时联查"
+remote_url = "https://git.7k7k.com/starlink/solutionhub.git"
+default_branch = "master"
+allowed_branches = ["master", "feat/*"]
+
+[[clients]]
+endpoint_id = "aaa"
+label = "dev"
+allowed_repos = ["twosite", "solutionhub"]
+allowed_branches = ["main"]
+[clients.allowed_repo_branches]
+twosite = ["main", "dev/*"]
+solutionhub = ["master", "feat/*"]
+"#;
+        let cfg: ServerConfig = toml::from_str(raw).unwrap();
+        assert_eq!(cfg.repos.len(), 2);
+        assert!(cfg.repos[0].primary);
+        assert_eq!(cfg.repos[0].role.as_deref(), Some("backend"));
+        assert_eq!(cfg.repos[1].role.as_deref(), Some("frontend"));
+        assert!(cfg.repos[1].note.contains("前端"));
+
+        let acl = &cfg.clients[0];
+        assert!(acl.allows_repo_branch("twosite", "dev/v1"));
+        assert!(!acl.allows_repo_branch("twosite", "master"));
+        assert!(acl.allows_repo_branch("solutionhub", "master"));
+        assert!(acl.allows_repo_branch("solutionhub", "feat/1127"));
+        assert!(!acl.allows_repo_branch("solutionhub", "dev/v1"));
     }
 }

@@ -6,17 +6,34 @@ allow_any_peer_dev_only = false
 
 [[repos]]
 name = "twosite"
+role = "backend"
+primary = true
 description = "Rigel / TwoSite 项目工作管理与流程编排平台"
+note = "后端核心服务仓库：负责工作项/方案/排期 API、权限校验、数据库表结构与异步任务；默认常规问题优先查本仓。"
 remote_url = "https://git.7k7k.com/starlink/twosite.git"
 # 若本地已有现成仓库/裸仓，可改用 local_path（优先于 remote_url）：
 # local_path = "/home/hungry/repos/twosite.git"
 default_branch = "main"
 allowed_branches = ["main", "dev/*"]
-fetch_interval_secs = 30
+fetch_interval_secs = 0
+
+[[repos]]
+name = "solutionhub"
+role = "frontend"
+description = "SolutionHub 前端应用仓库"
+note = "前端仓库：负责页面交互、路由、表单校验、组件展示与后端接口调用；仅当问题明确涉及前端/页面/UI/前后端联调时按意图联查。"
+remote_url = "https://git.7k7k.com/starlink/solutionhub.git"
+default_branch = "master"
+allowed_branches = ["master", "feat/*", "test/*"]
+fetch_interval_secs = 0
 
 # 为每位授权使用者添加一条 [[clients]]（由使用者运行 `distill print-id` 提供）
 [[clients]]
 endpoint_id = "<CLIENT_ENDPOINT_ID>"
 label = "pm-demo"
-allowed_repos = ["twosite"]
+can_fetch = true
+allowed_repos = ["twosite", "solutionhub"]
 allowed_branches = ["main", "dev/*"]
+[clients.allowed_repo_branches]
+twosite = ["main", "dev/*"]
+solutionhub = ["master", "feat/*", "test/*"]

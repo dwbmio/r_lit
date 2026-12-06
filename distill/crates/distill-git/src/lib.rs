@@ -26,6 +26,9 @@ const MAX_INDEXABLE_BLOB_BYTES: usize = 512 * 1024;
 pub struct RepoConfigSpec {
     pub name: String,
     pub description: String,
+    pub role: Option<String>,
+    pub note: String,
+    pub primary: bool,
     pub remote_url: Option<String>,
     pub local_path: Option<PathBuf>,
     pub default_branch: String,
@@ -575,7 +578,7 @@ impl GitRepoManager {
 
     pub fn list_repo_specs(&self) -> Vec<RepoConfigSpec> {
         let mut out: Vec<_> = self.configs.iter().map(|e| e.value().clone()).collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out.sort_by(|a, b| b.primary.cmp(&a.primary).then_with(|| a.name.cmp(&b.name)));
         out
     }
 
@@ -1287,8 +1290,20 @@ pub(crate) fn is_secret_file_path(path: &str) -> bool {
 pub(crate) fn should_skip_grep_path(path: &str) -> bool {
     path.contains("pnpm-lock.yaml")
         || path.contains("package-lock.json")
+        || path.contains("yarn.lock")
+        || path.contains("bun.lock")
         || path.contains("Cargo.lock")
         || path.starts_with("outputs/")
+        || path.starts_with("node_modules/")
+        || path.contains("/node_modules/")
+        || path.starts_with("dist/")
+        || path.contains("/dist/")
+        || path.starts_with(".next/")
+        || path.contains("/.next/")
+        || path.ends_with(".min.js")
+        || path.ends_with(".min.css")
+        || path.ends_with(".js.map")
+        || path.ends_with(".css.map")
 }
 
 fn path_to_high_level_domain(rel_path: &str) -> String {

@@ -80,10 +80,12 @@ enum Commands {
     },
     /// Ask a natural-language question using local AI + service-side Raw Git & VictoriaLogs investigation
     Ask {
+        /// Target primary repo (optional: defaults to server's primary/first authorized repo)
         #[arg(long)]
-        repo: String,
+        repo: Option<String>,
+        /// Target branch on primary repo (optional: defaults to that repo's default_branch)
         #[arg(long)]
-        branch: String,
+        branch: Option<String>,
         /// Natural-language question
         question: String,
         /// Force including VictoriaLogs runtime log query alongside raw Git code
@@ -92,6 +94,12 @@ enum Commands {
         /// Disable VictoriaLogs log query (raw Git code only)
         #[arg(long, default_value_t = false)]
         no_logs: bool,
+        /// Force including frontend repo(s) concurrently alongside primary backend repo
+        #[arg(long, default_value_t = false, conflicts_with = "no_frontend")]
+        with_frontend: bool,
+        /// Disable frontend repo opt-in (force primary repo only)
+        #[arg(long, default_value_t = false)]
+        no_frontend: bool,
         /// Override VictoriaLogs time range (e.g. 5m, 15m, 1h, 6h, 24h)
         #[arg(long)]
         log_range: Option<String>,
@@ -448,6 +456,8 @@ async fn main() -> Result<()> {
             question,
             with_logs,
             no_logs,
+            with_frontend,
+            no_frontend,
             log_range,
             copy,
         } => {
@@ -461,15 +471,54 @@ async fn main() -> Result<()> {
             } else {
                 None
             };
+            let include_frontend = if with_frontend {
+                Some(true)
+            } else if no_frontend {
+                Some(false)
+            } else {
+                None
+            };
+
+            let repo_summaries = match client.call(DistillRequest::ListRepos).await {
+                Ok(DistillResponse::Repos(list)) => list,
+                _ => Vec::new(),
+            };
+            let effective_repo = match repo {
+                Some(r) => r,
+                None => repo_summaries
+                    .iter()
+                    .find(|r| r.is_primary())
+                    .or_else(|| repo_summaries.first())
+                    .map(|r| r.name.clone())
+                    .ok_or_else(|| anyhow!("未指定 --repo 且未能从服务端获取到可用仓库"))?,
+            };
+            let effective_branch = match branch {
+                Some(b) => b,
+                None => repo_summaries
+                    .iter()
+                    .find(|r| r.name == effective_repo)
+                    .map(|r| r.default_branch.clone())
+                    .unwrap_or_else(|| "main".to_string()),
+            };
+            let all_repos: Vec<ai::RepoContextEntry> = repo_summaries
+                .iter()
+                .map(|r| {
+                    let sel = (r.name == effective_repo).then_some(effective_branch.as_str());
+                    ai::RepoContextEntry::from_summary(r, sel)
+                })
+                .collect();
+
             let ans = ai
                 .ask(
                     &client,
-                    &repo,
-                    &branch,
+                    &effective_repo,
+                    &effective_branch,
                     "",
                     &question,
                     include_logs,
+                    include_frontend,
                     log_range,
+                    &all_repos,
                     &[],
                     |p| {
                         eprintln!("[distill-ai] {p}");

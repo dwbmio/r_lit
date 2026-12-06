@@ -51,7 +51,7 @@ publish-all:
         echo "=== building ${PKG} for ${TARGET} ==="
         if [[ "$TARGET" == "x86_64-pc-windows-msvc" ]] && command -v cargo-xwin >/dev/null 2>&1; then
             RUSTFLAGS="-C target-feature=+crt-static" \
-                cargo xwin build --release --target "$TARGET" -p "$PKG"
+                cargo xwin build --xwin-sdk-version 10.0.22621 --release --target "$TARGET" -p "$PKG"
         else
             cargo build --release --target "$TARGET" -p "$PKG"
         fi

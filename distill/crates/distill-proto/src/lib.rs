@@ -76,12 +76,156 @@ pub struct SemanticCard {
     pub tags: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepoRole {
+    Backend,
+    Frontend,
+    Other(String),
+}
+
+impl RepoRole {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "backend" | "be" | "server" | "api" | "后端" => Self::Backend,
+            "frontend" | "fe" | "web" | "client" | "ui" | "前端" => Self::Frontend,
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    pub fn as_tag(&self) -> &str {
+        match self {
+            Self::Backend => "backend",
+            Self::Frontend => "frontend",
+            Self::Other(s) => s.as_str(),
+        }
+    }
+
+    pub fn label_cn(&self) -> &str {
+        match self {
+            Self::Backend => "后端",
+            Self::Frontend => "前端",
+            Self::Other(s) => s.as_str(),
+        }
+    }
+
+    pub fn is_frontend(&self) -> bool {
+        matches!(self, Self::Frontend)
+    }
+}
+
+const REPO_NOTE_SEP: &str = " | 备注: ";
+
+/// Pack optional `role`, `primary`, `description`, and `note` into `RepoSummary.description`
+/// while keeping the postcard wire layout of `RepoSummary` 100% backward compatible with v1.1.x.
+pub fn encode_repo_description(
+    role: Option<&str>,
+    primary: bool,
+    description: &str,
+    note: &str,
+) -> String {
+    let desc = description.trim();
+    let note = note.trim();
+    let role_tag = role
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|r| RepoRole::parse(r).as_tag().to_string());
+
+    let prefix = match (role_tag.as_deref(), primary) {
+        (Some(tag), true) => format!("[{tag}·主仓] "),
+        (Some(tag), false) => format!("[{tag}] "),
+        (None, true) => "[backend·主仓] ".to_string(),
+        (None, false) => String::new(),
+    };
+
+    let mut out = format!("{prefix}{desc}");
+    if !note.is_empty() {
+        if !out.trim().is_empty() {
+            out.push_str(REPO_NOTE_SEP);
+        } else {
+            out.push_str("备注: ");
+        }
+        out.push_str(note);
+    }
+    out.trim().to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoSummary {
     pub name: String,
     pub description: String,
     pub default_branch: String,
     pub allowed_branches: Vec<String>,
+}
+
+impl RepoSummary {
+    fn split_wire_metadata(&self) -> (RepoRole, bool, &str, Option<&str>) {
+        let raw = self.description.trim();
+        let (role, primary, rest) = if let Some(after_open) = raw.strip_prefix('[')
+            && let Some(close_idx) = after_open.find(']')
+        {
+            let tag = after_open[..close_idx].trim();
+            let rest = after_open[close_idx + 1..].trim();
+            let (role_part, primary) = if let Some(r) = tag.strip_suffix("·主仓") {
+                (r, true)
+            } else if let Some(r) = tag.strip_suffix(":primary") {
+                (r, true)
+            } else {
+                (tag, false)
+            };
+            (RepoRole::parse(role_part), primary, rest)
+        } else {
+            (RepoRole::Backend, false, raw)
+        };
+
+        if let Some((desc, note)) = rest.split_once(REPO_NOTE_SEP) {
+            let note_trimmed = note.trim();
+            (
+                role,
+                primary,
+                desc.trim(),
+                (!note_trimmed.is_empty()).then_some(note_trimmed),
+            )
+        } else if let Some(note) = rest.strip_prefix("备注:") {
+            let note_trimmed = note.trim();
+            (
+                role,
+                primary,
+                "",
+                (!note_trimmed.is_empty()).then_some(note_trimmed),
+            )
+        } else {
+            (role, primary, rest, None)
+        }
+    }
+
+    pub fn role(&self) -> RepoRole {
+        self.split_wire_metadata().0
+    }
+
+    pub fn is_frontend(&self) -> bool {
+        self.role().is_frontend()
+    }
+
+    pub fn is_primary(&self) -> bool {
+        self.split_wire_metadata().1
+    }
+
+    pub fn base_description(&self) -> &str {
+        self.split_wire_metadata().2
+    }
+
+    pub fn note(&self) -> Option<&str> {
+        self.split_wire_metadata().3
+    }
+
+    pub fn role_badge(&self) -> String {
+        let (role, primary, _, _) = self.split_wire_metadata();
+        if primary {
+            format!("{}·主", role.label_cn())
+        } else {
+            role.label_cn().to_string()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,5 +639,44 @@ mod tests {
     fn resolve_home_respects_default_dot_dir() {
         let path = resolve_app_home("distill", "DISTILL_HOME_NONEXISTENT_TEST");
         assert!(path.ends_with(".distill"));
+    }
+
+    #[test]
+    fn repo_description_metadata_roundtrip() {
+        let desc = encode_repo_description(
+            Some("frontend"),
+            false,
+            "SolutionHub 前端仓库",
+            "页面交互、表单与组件",
+        );
+        let summary = RepoSummary {
+            name: "solutionhub".into(),
+            description: desc,
+            default_branch: "master".into(),
+            allowed_branches: vec!["master".into()],
+        };
+        assert_eq!(summary.role(), RepoRole::Frontend);
+        assert!(summary.is_frontend());
+        assert!(!summary.is_primary());
+        assert_eq!(summary.base_description(), "SolutionHub 前端仓库");
+        assert_eq!(summary.note(), Some("页面交互、表单与组件"));
+        assert_eq!(summary.role_badge(), "前端");
+
+        let backend_desc = encode_repo_description(
+            Some("backend"),
+            true,
+            "TwoSite 平台",
+            "默认后端主仓",
+        );
+        let backend = RepoSummary {
+            name: "twosite".into(),
+            description: backend_desc,
+            default_branch: "main".into(),
+            allowed_branches: vec!["main".into()],
+        };
+        assert_eq!(backend.role(), RepoRole::Backend);
+        assert!(backend.is_primary());
+        assert_eq!(backend.role_badge(), "后端·主");
+        assert_eq!(backend.note(), Some("默认后端主仓"));
     }
 }

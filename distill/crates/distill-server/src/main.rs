@@ -490,7 +490,12 @@ async fn dispatch_request(
                 .filter(|r| acl.allows_repo(&r.name))
                 .map(|r| RepoSummary {
                     name: r.name,
-                    description: r.description,
+                    description: distill_proto::encode_repo_description(
+                        r.role.as_deref(),
+                        r.primary,
+                        &r.description,
+                        &r.note,
+                    ),
                     default_branch: r.default_branch,
                     allowed_branches: r.allowed_branches,
                 })
@@ -506,7 +511,7 @@ async fn dispatch_request(
                 Ok(branches) => {
                     let filtered = branches
                         .into_iter()
-                        .filter(|b| acl.allows_branch(&b.name))
+                        .filter(|b| acl.allows_repo_branch(&repo, &b.name))
                         .map(|mut b| {
                             b.indexed_cards = state.index.indexed_cards_for(&repo, &b.commit_sha);
                             b
@@ -560,7 +565,7 @@ async fn dispatch_request(
                         .await
                         .unwrap_or_default()
                         .into_iter()
-                        .filter(|b| acl.allows_branch(&b.name))
+                        .filter(|b| acl.allows_repo_branch(&repo, &b.name))
                         .map(|mut b| {
                             b.indexed_cards = state.index.indexed_cards_for(&repo, &b.commit_sha);
                             b
@@ -605,7 +610,7 @@ async fn dispatch_request(
             kind,
             limit,
         } => {
-            if !acl.allows_repo(&repo) || !acl.allows_branch(&branch) {
+            if !acl.allows_repo(&repo) || !acl.allows_repo_branch(&repo, &branch) {
                 return forbidden("无权访问该仓库或分支");
             }
             match state
@@ -638,7 +643,7 @@ async fn dispatch_request(
             keyword,
             limit,
         } => {
-            if !acl.allows_repo(&repo) || !acl.allows_branch(&branch) {
+            if !acl.allows_repo(&repo) || !acl.allows_repo_branch(&repo, &branch) {
                 return forbidden("无权访问该仓库或分支");
             }
             match state
@@ -677,7 +682,7 @@ async fn dispatch_request(
             topic,
             limit,
         } => {
-            if !acl.allows_repo(&repo) || !acl.allows_branch(&branch) {
+            if !acl.allows_repo(&repo) || !acl.allows_repo_branch(&repo, &branch) {
                 return forbidden("无权访问该仓库或分支");
             }
             match state
@@ -710,8 +715,8 @@ async fn dispatch_request(
             target_branch,
         } => {
             if !acl.allows_repo(&repo)
-                || !acl.allows_branch(&base_branch)
-                || !acl.allows_branch(&target_branch)
+                || !acl.allows_repo_branch(&repo, &base_branch)
+                || !acl.allows_repo_branch(&repo, &target_branch)
             {
                 return forbidden("无权访问指定仓库或目标分支");
             }
@@ -744,7 +749,7 @@ async fn dispatch_request(
             branch,
             limit,
         } => {
-            if !acl.allows_repo(&repo) || !acl.allows_branch(&branch) {
+            if !acl.allows_repo(&repo) || !acl.allows_repo_branch(&repo, &branch) {
                 return forbidden("无权访问指定仓库或分支");
             }
             match state
@@ -792,7 +797,7 @@ async fn dispatch_request(
             max_depth,
             limit,
         } => {
-            if !acl.allows_repo(&repo) || !acl.allows_branch(&branch) {
+            if !acl.allows_repo(&repo) || !acl.allows_repo_branch(&repo, &branch) {
                 return forbidden("无权访问指定仓库或分支");
             }
             match state
@@ -840,7 +845,7 @@ async fn dispatch_request(
             context_lines,
             limit,
         } => {
-            if !acl.allows_repo(&repo) || !acl.allows_branch(&branch) {
+            if !acl.allows_repo(&repo) || !acl.allows_repo_branch(&repo, &branch) {
                 return forbidden("无权访问指定仓库或分支");
             }
             match state
@@ -895,7 +900,7 @@ async fn dispatch_request(
             start_line,
             end_line,
         } => {
-            if !acl.allows_repo(&repo) || !acl.allows_branch(&branch) {
+            if !acl.allows_repo(&repo) || !acl.allows_repo_branch(&repo, &branch) {
                 return forbidden("无权访问指定仓库或分支");
             }
             match state
@@ -1001,7 +1006,7 @@ async fn dispatch_request(
             include_logs,
             log_range,
         } => {
-            if !acl.allows_repo(&repo) || !acl.allows_branch(&branch) {
+            if !acl.allows_repo(&repo) || !acl.allows_repo_branch(&repo, &branch) {
                 return forbidden("无权访问指定仓库或分支");
             }
             let cfg_snap = state.current_config();

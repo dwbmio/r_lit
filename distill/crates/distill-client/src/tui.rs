@@ -1,6 +1,6 @@
 use crate::ai::{
-    AI_PRESETS, AiAnswer, AiFileConfig, ConversationTurn, LocalAiAgent, ResolvedAiConfig,
-    find_preset, preset_readiness,
+    AI_PRESETS, AiAnswer, AiFileConfig, ConversationTurn, LocalAiAgent, RepoContextEntry,
+    ResolvedAiConfig, find_preset, preset_readiness,
 };
 use crate::clipboard::copy_to_clipboard;
 use crate::{P2pClient, save_ai_config};
@@ -25,6 +25,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -188,6 +189,7 @@ struct ClickRegions {
     refresh_branches_btn: Rect,
     refresh_status_btn: Rect,
     repo_header: Rect,
+    repo_item_btns: Vec<(Rect, usize)>,
     branch_list_area: Rect,
     copy_latest_btn: Rect,
     select_mode_btn: Rect,
@@ -226,6 +228,7 @@ struct App {
     server_status: Option<ServerStatusInfo>,
     repos: Vec<RepoSummary>,
     active_repo_idx: usize,
+    branch_by_repo: HashMap<String, String>,
     branches: Vec<BranchInfo>,
     active_branch: String,
     selected_branch_idx: usize,
@@ -295,6 +298,7 @@ impl App {
             server_status: None,
             repos: Vec::new(),
             active_repo_idx: 0,
+            branch_by_repo: HashMap::new(),
             branches: Vec::new(),
             active_branch: String::new(),
             selected_branch_idx: 0,
@@ -342,6 +346,71 @@ impl App {
 
     fn active_repo_name(&self) -> Option<&str> {
         self.repos.get(self.active_repo_idx).map(|r| r.name.as_str())
+    }
+
+    fn build_repo_contexts(&self) -> Vec<RepoContextEntry> {
+        self.repos
+            .iter()
+            .map(|r| {
+                let remembered = if self.active_repo_name() == Some(r.name.as_str())
+                    && !self.active_branch.is_empty()
+                {
+                    Some(self.active_branch.as_str())
+                } else {
+                    self.branch_by_repo.get(&r.name).map(String::as_str)
+                };
+                RepoContextEntry::from_summary(r, remembered)
+            })
+            .collect()
+    }
+
+    fn switch_repo_by_idx(&mut self, idx: usize) {
+        if idx >= self.repos.len() {
+            return;
+        }
+        if let Some(prev_repo) = self.active_repo_name().map(str::to_string)
+            && !self.active_branch.is_empty()
+        {
+            self.branch_by_repo
+                .insert(prev_repo, self.active_branch.clone());
+        }
+        if self.active_repo_idx == idx {
+            return;
+        }
+        self.active_repo_idx = idx;
+        let next = self.repos[idx].clone();
+        self.active_branch = self
+            .branch_by_repo
+            .get(&next.name)
+            .cloned()
+            .unwrap_or_else(|| next.default_branch.clone());
+        self.branches.clear();
+        self.selected_branch_idx = 0;
+        self.branch_scroll = 0;
+        self.ai_history.clear();
+        let note_part = next
+            .note()
+            .map(|n| format!(" · 备注：{n}"))
+            .unwrap_or_default();
+        self.push_system(
+            false,
+            format!(
+                "📦 已切换主仓库：`{}` [{}]（默认/上次分支 `{}`）{note_part}",
+                next.name,
+                next.role_badge(),
+                self.active_branch
+            ),
+        );
+        self.trigger_load_branches(next.name);
+    }
+
+    fn cycle_repo(&mut self, delta: isize) {
+        if self.repos.len() <= 1 {
+            return;
+        }
+        let len = self.repos.len() as isize;
+        let next = (self.active_repo_idx as isize + delta).rem_euclid(len) as usize;
+        self.switch_repo_by_idx(next);
     }
 
     fn active_branch_info(&self) -> Option<&BranchInfo> {
@@ -475,9 +544,42 @@ impl App {
         });
     }
 
+    fn trigger_fetch_all(&mut self) {
+        if self.fetching {
+            return;
+        }
+        if self.repos.is_empty() {
+            self.push_system(true, "当前未加载到可用仓库，请先等待连接或按 Ctrl+R 刷新状态。");
+            return;
+        }
+        let names: Vec<String> = self.repos.iter().map(|r| r.name.clone()).collect();
+        self.fetching = true;
+        self.push_system(
+            false,
+            format!("⟳ 正在并发通知远端拉取全部 {} 个仓库（{}）…", names.len(), names.join(", ")),
+        );
+        for repo in names {
+            let client = Arc::clone(&self.client);
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let t0 = Instant::now();
+                let res = match client.call(DistillRequest::FetchRepo { repo }).await {
+                    Ok(DistillResponse::FetchResult(r)) => Ok((r, t0.elapsed().as_millis() as u64)),
+                    Ok(DistillResponse::Error { code, message }) => Err(format!("{code}: {message}")),
+                    Ok(other) => Err(format!("意外响应: {other:?}")),
+                    Err(e) => Err(format!("{e:#}")),
+                };
+                let _ = tx.send(BgEvent::FetchFinished { result: res });
+            });
+        }
+    }
+
     fn select_branch_by_idx(&mut self, idx: usize) {
         if let Some(b) = self.branches.get(idx).cloned() {
             self.selected_branch_idx = idx;
+            if let Some(repo_name) = self.active_repo_name().map(str::to_string) {
+                self.branch_by_repo.insert(repo_name, b.name.clone());
+            }
             if self.active_branch != b.name {
                 self.active_branch = b.name.clone();
                 // Reset branch-scoped AI multi-turn history to avoid cross-branch confusion
@@ -512,7 +614,7 @@ impl App {
         }
 
         if self.ai.is_some() {
-            self.dispatch_ai_question(text, None, None);
+            self.dispatch_ai_question(text, None, None, None);
         } else {
             self.dispatch_raw_search(text, None, 8);
         }
@@ -528,23 +630,25 @@ impl App {
                 self.push_system(
                     false,
                     "可用命令：\n\
-                     • 直接输入自然语言问题      服务端自动整合 Raw Git 代码 + VictoriaLogs 日志意图，再由本地 AI 回复结论\n\
+                     • 直接输入自然语言问题      默认查后端主仓；前端仓与 VictoriaLogs 日志均按开头意图 Opt-in 并发联查\n\
+                     • /ask+fe <问题>            强制并发联查主仓 + 前端仓（别名 /fe）\n\
                      • /ask+log <问题>           强制联合查询 Raw Git 代码 + VictoriaLogs 日志并生成诊断结论（别名 /diagnose）\n\
+                     • /ask+all <问题>           强制主仓 + 前端仓 + VictoriaLogs 全链路并发排查\n\
+                     • /repo [仓库名]            查看全部仓库（含前/后端角色与备注）或切换主仓库（快捷键 Ctrl+G / 侧栏 ←/→）\n\
                      • /vlogs [时间窗] [LogsQL]  直查 VictoriaLogs 实时日志（别名 /logs），如 /vlogs 5m container:twosite-api error\n\
-                     • /ai 或 /model             打开 AI Provider 交互式设置（支持 codex/claude/openai/anthropic/deepseek/gemini/openrouter/qwen/moonshot/zhipu/ollama/custom，快捷键 Ctrl+P）\n\
-                     • /ai <preset> [model] [key] 快速切换 AI Provider，例如 /ai codex 或 /ai deepseek deepseek-chat sk-xxx\n\
+                     • /ai 或 /model             打开 AI Provider 交互式设置（快捷键 Ctrl+P）\n\
                      • /copy [编号]              复制最新（或指定编号 #N）的结论到剪贴板（快捷键 Ctrl+Y）\n\
                      • /select                   切换「鼠标自由选字模式(默认开)」与「鼠标按钮点击模式」（快捷键 Ctrl+S）\n\
                      • /tree [子目录]            快速查看当前分支目录树（毫秒级，全语言通用）\n\
                      • /grep <关键词/正则>       高速全文检索当前分支任意文件（自动脱敏密钥）\n\
                      • /read <路径> [起行] [止行] 直读当前分支任意文本文件（自动脱敏密钥）\n\
-                     • /log [条数]               查看当前分支最近提交记录（默认 15 条）\n\
+                     • /log [条数]               查看当前分支最近提交记录（含完整时间戳，默认 15 条）\n\
                      • /raw <关键词>             跳过 AI，直接查看原始脱敏语义卡片\n\
                      • /api <关键词>             仅检索 HTTP API 接口契约卡片\n\
                      • /kind <类型> <关键词>     按卡片类型过滤（api/dto/error/rule/entity/migration/doc/constant）\n\
                      • /diff <基准分支>          对比 <基准分支> 与当前分支的行为差异\n\
                      • /branch <分支名>          切换当前问答分支\n\
-                     • /fetch                    触发远端 git fetch 并刷新分支列表\n\
+                     • /fetch [all]              触发远端 git fetch（传 all 并发拉取全部仓库）\n\
                      • /status                   刷新远端服务状态\n\
                      • /metrics                  查看远端磁盘占用、Worktree/分支索引明细、阈值与 GC 统计\n\
                      • /clear                    清空对话与上下文记忆\n\
@@ -553,6 +657,51 @@ impl App {
             }
             "/ai" | "/model" | "/provider" => {
                 self.handle_ai_command(arg);
+            }
+            "/repo" | "/r" => {
+                if arg.is_empty() {
+                    if self.repos.is_empty() {
+                        self.push_system(true, "当前尚未加载到仓库清单。");
+                    } else {
+                        let lines = self
+                            .repos
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| {
+                                let mark = if i == self.active_repo_idx { "●" } else { "○" };
+                                let br = if i == self.active_repo_idx && !self.active_branch.is_empty() {
+                                    self.active_branch.as_str()
+                                } else {
+                                    self.branch_by_repo
+                                        .get(&r.name)
+                                        .map(String::as_str)
+                                        .unwrap_or(r.default_branch.as_str())
+                                };
+                                let note = r
+                                    .note()
+                                    .map(|n| format!(" ｜ 备注: {n}"))
+                                    .unwrap_or_default();
+                                format!("{mark} `{}` [{}] @{br}{note}", r.name, r.role_badge())
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.push_system(
+                            false,
+                            format!("已授权多仓库清单（`/repo <名>` 或 `Ctrl+G` 切换主仓）：\n{lines}"),
+                        );
+                    }
+                } else if let Some(idx) = self
+                    .repos
+                    .iter()
+                    .position(|r| r.name.eq_ignore_ascii_case(arg))
+                {
+                    self.switch_repo_by_idx(idx);
+                } else {
+                    self.push_system(
+                        true,
+                        format!("未找到仓库 `{arg}`，输入 `/repo` 查看已授权仓库列表。"),
+                    );
+                }
             }
             "/copy" | "/cp" => {
                 let id = if arg.is_empty() {
@@ -584,7 +733,11 @@ impl App {
                 self.dispatch_metrics();
             }
             "/fetch" => {
-                self.trigger_fetch();
+                if arg.eq_ignore_ascii_case("all") {
+                    self.trigger_fetch_all();
+                } else {
+                    self.trigger_fetch();
+                }
             }
             "/branch" | "/b" => {
                 if arg.is_empty() {
@@ -638,7 +791,27 @@ impl App {
                         "用法：/ask+log <问题>，例如 /ask+log 最近15分钟 twosite-api 有什么500报错，对应哪段代码？",
                     );
                 } else {
-                    self.dispatch_ai_question(arg.to_string(), Some(true), None);
+                    self.dispatch_ai_question(arg.to_string(), Some(true), None, None);
+                }
+            }
+            "/ask+fe" | "/fe" => {
+                if arg.is_empty() {
+                    self.push_system(
+                        true,
+                        "用法：/ask+fe <问题>，例如 /ask+fe 提交方案表单字段和后端校验是否一致？",
+                    );
+                } else {
+                    self.dispatch_ai_question(arg.to_string(), None, Some(true), None);
+                }
+            }
+            "/ask+all" => {
+                if arg.is_empty() {
+                    self.push_system(
+                        true,
+                        "用法：/ask+all <问题>，强制同时联查后端主仓 + 前端仓 + VictoriaLogs 日志",
+                    );
+                } else {
+                    self.dispatch_ai_question(arg.to_string(), Some(true), Some(true), None);
                 }
             }
             "/raw" | "/search" => {
@@ -684,6 +857,7 @@ impl App {
         &mut self,
         question: String,
         include_logs: Option<bool>,
+        include_frontend: Option<bool>,
         log_range: Option<String>,
     ) {
         if self.querying {
@@ -708,6 +882,7 @@ impl App {
             .active_branch_info()
             .map(|b| b.commit_sha.clone())
             .unwrap_or_default();
+        let all_repos = self.build_repo_contexts();
 
         self.messages.push(ChatItem::User {
             repo: repo.clone(),
@@ -718,7 +893,7 @@ impl App {
         self.querying = true;
         self.query_started_at = Some(Instant::now());
         self.ai_steps.clear();
-        self.ai_progress = Some("正在发送问题到远端服务并分析意图…".to_string());
+        self.ai_progress = Some("正在进行开头意图路由决策…".to_string());
 
         let client = Arc::clone(&self.client);
         let history = self.ai_history.clone();
@@ -734,7 +909,9 @@ impl App {
                     &commit_sha,
                     &question,
                     include_logs,
+                    include_frontend,
                     log_range,
+                    &all_repos,
                     &history,
                     move |status| {
                         let _ = tx_prog.send(BgEvent::AiProgress { status });
@@ -1290,11 +1467,15 @@ impl App {
                                 {
                                     self.selected_branch_idx = pos;
                                     self.active_branch = self.branches[pos].name.clone();
+                                    self.branch_by_repo
+                                        .insert(repo.clone(), self.active_branch.clone());
                                 }
                             } else if let Some(pos) =
                                 self.branches.iter().position(|b| b.name == self.active_branch)
                             {
                                 self.selected_branch_idx = pos;
+                                self.branch_by_repo
+                                    .insert(repo.clone(), self.active_branch.clone());
                             }
                         }
                         Err(e) => {
@@ -1608,6 +1789,10 @@ impl App {
                     self.trigger_fetch();
                     return;
                 }
+                KeyCode::Char('g') => {
+                    self.cycle_repo(1);
+                    return;
+                }
                 KeyCode::Char('r') => {
                     self.trigger_refresh_status();
                     if let Some(repo) = self.active_repo_name().map(str::to_string) {
@@ -1779,6 +1964,12 @@ impl App {
                     self.selected_branch_idx =
                         (self.selected_branch_idx + 1).min(self.branches.len() - 1);
                 }
+            }
+            KeyCode::Left | KeyCode::Char('[') => {
+                self.cycle_repo(-1);
+            }
+            KeyCode::Right | KeyCode::Char(']') => {
+                self.cycle_repo(1);
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
                 self.select_branch_by_idx(self.selected_branch_idx);
@@ -1988,14 +2179,16 @@ impl App {
                     }
                 } else if rect_contains(self.regions.refresh_status_btn, col, row) {
                     self.trigger_refresh_status();
+                } else if let Some((_, repo_idx)) = self
+                    .regions
+                    .repo_item_btns
+                    .iter()
+                    .find(|(rect, _)| rect_contains(*rect, col, row))
+                    .copied()
+                {
+                    self.switch_repo_by_idx(repo_idx);
                 } else if rect_contains(self.regions.repo_header, col, row) && self.repos.len() > 1 {
-                    self.active_repo_idx = (self.active_repo_idx + 1) % self.repos.len();
-                    self.active_branch.clear();
-                    self.branches.clear();
-                    self.ai_history.clear();
-                    if let Some(repo) = self.active_repo_name().map(str::to_string) {
-                        self.trigger_load_branches(repo);
-                    }
+                    self.cycle_repo(1);
                 } else if rect_contains(self.regions.branch_list_area, col, row) {
                     let rel_y = (row - self.regions.branch_list_area.y) as usize;
                     let idx = self.branch_scroll + (rel_y / 2);
@@ -2434,36 +2627,125 @@ impl App {
             return;
         }
 
+        self.regions.repo_item_btns.clear();
+        let repo_rows: u16 = if self.repos.len() > 1 {
+            (self.repos.len().min(6) as u16) + 1 // header + repo rows
+        } else {
+            1
+        };
+        let active_note = self
+            .repos
+            .get(self.active_repo_idx)
+            .and_then(|r| r.note())
+            .map(str::to_string);
+        let note_rows: u16 = if active_note.is_some() { 1 } else { 0 };
+
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1),
+                Constraint::Length(repo_rows),
+                Constraint::Length(note_rows),
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Min(2),
             ])
             .split(inner);
 
-        self.regions.repo_header = chunks[0];
-        let repo_label = self.active_repo_name().unwrap_or("(加载中)");
-        let repo_hint = if self.repos.len() > 1 {
-            format!(" ({}/{}) ▾", self.active_repo_idx + 1, self.repos.len())
-        } else {
-            format!(" ({} 分支)", self.branches.len())
+        self.regions.repo_header = Rect {
+            x: chunks[0].x,
+            y: chunks[0].y,
+            width: chunks[0].width,
+            height: 1,
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("仓库: ", Style::default().fg(Color::DarkGray)),
+        let header_w = chunks[0].width as usize;
+        if self.repos.len() > 1 {
+            let mut repo_lines = Vec::with_capacity(repo_rows as usize);
+            repo_lines.push(Line::from(vec![
                 Span::styled(
-                    repo_label,
-                    Style::default()
-                        .fg(Color::Reset)
-                        .add_modifier(Modifier::BOLD),
+                    format!("多仓 ({}/{}) ", self.active_repo_idx + 1, self.repos.len()),
+                    Style::default().fg(Color::DarkGray),
                 ),
-                Span::styled(repo_hint, Style::default().fg(Color::DarkGray)),
-            ])),
-            chunks[0],
-        );
+                Span::styled("Ctrl+G/点选切换", Style::default().fg(Color::DarkGray)),
+            ]));
+            for (idx, r) in self.repos.iter().take(6).enumerate() {
+                let is_active = idx == self.active_repo_idx;
+                let marker = if is_active { "● " } else { "○ " };
+                let badge = format!("[{}]", r.role_badge());
+                let br = if is_active && !self.active_branch.is_empty() {
+                    self.active_branch.as_str()
+                } else {
+                    self.branch_by_repo
+                        .get(&r.name)
+                        .map(String::as_str)
+                        .unwrap_or(r.default_branch.as_str())
+                };
+                let badge_color = if r.is_frontend() {
+                    Color::Magenta
+                } else {
+                    Color::Green
+                };
+                let name_style = if is_active {
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Reset)
+                };
+                let row_y = chunks[0].y + 1 + idx as u16;
+                self.regions.repo_item_btns.push((
+                    Rect {
+                        x: chunks[0].x,
+                        y: row_y,
+                        width: chunks[0].width,
+                        height: 1,
+                    },
+                    idx,
+                ));
+                let br_disp = truncate_width(br, header_w.saturating_sub(r.name.width() + badge.width() + 5));
+                repo_lines.push(Line::from(vec![
+                    Span::styled(marker, name_style),
+                    Span::styled(r.name.as_str(), name_style),
+                    Span::raw(" "),
+                    Span::styled(badge, Style::default().fg(badge_color)),
+                    Span::styled(format!(" @{br_disp}"), Style::default().fg(Color::DarkGray)),
+                ]));
+            }
+            frame.render_widget(Paragraph::new(repo_lines), chunks[0]);
+        } else {
+            let repo_label = self.active_repo_name().unwrap_or("(加载中)");
+            let role_span = self
+                .repos
+                .get(self.active_repo_idx)
+                .map(|r| format!(" [{}]", r.role_badge()))
+                .unwrap_or_default();
+            let repo_hint = format!(" ({} 分支)", self.branches.len());
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("仓库: ", Style::default().fg(Color::DarkGray)),
+                    Span::styled(
+                        repo_label,
+                        Style::default()
+                            .fg(Color::Reset)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(role_span, Style::default().fg(Color::Green)),
+                    Span::styled(repo_hint, Style::default().fg(Color::DarkGray)),
+                ])),
+                chunks[0],
+            );
+        }
+
+        if let Some(ref note) = active_note
+            && chunks[1].height > 0
+        {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    truncate_width(&format!("备注: {note}"), chunks[1].width as usize),
+                    Style::default().fg(Color::Yellow),
+                ))),
+                chunks[1],
+            );
+        }
 
         let fetch_label = if self.fetching {
             format!(" {} Fetching… ", SPINNER[self.tick % SPINNER.len()])
@@ -2475,15 +2757,15 @@ impl App {
         let refresh_w = refresh_label.width() as u16;
 
         self.regions.fetch_btn = Rect {
-            x: chunks[1].x,
-            y: chunks[1].y,
-            width: fetch_w.min(chunks[1].width),
+            x: chunks[2].x,
+            y: chunks[2].y,
+            width: fetch_w.min(chunks[2].width),
             height: 1,
         };
         self.regions.refresh_branches_btn = Rect {
-            x: chunks[1].x + fetch_w + 1,
-            y: chunks[1].y,
-            width: refresh_w.min(chunks[1].width.saturating_sub(fetch_w + 1)),
+            x: chunks[2].x + fetch_w + 1,
+            y: chunks[2].y,
+            width: refresh_w.min(chunks[2].width.saturating_sub(fetch_w + 1)),
             height: 1,
         };
 
@@ -2505,19 +2787,19 @@ impl App {
                 Span::raw(" "),
                 Span::styled(refresh_label, refresh_style),
             ])),
-            chunks[1],
+            chunks[2],
         );
 
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "─".repeat(chunks[2].width as usize),
+                "─".repeat(chunks[3].width as usize),
                 Style::default().fg(Color::DarkGray),
             ))),
-            chunks[2],
+            chunks[3],
         );
 
-        self.regions.branch_list_area = chunks[3];
-        let visible_slots = (chunks[3].height as usize) / 2;
+        self.regions.branch_list_area = chunks[4];
+        let visible_slots = (chunks[4].height as usize) / 2;
         if visible_slots > 0 && self.selected_branch_idx >= self.branch_scroll + visible_slots {
             self.branch_scroll = self.selected_branch_idx + 1 - visible_slots;
         }
@@ -2525,7 +2807,7 @@ impl App {
             self.branch_scroll = self.selected_branch_idx;
         }
 
-        let max_w = chunks[3].width as usize;
+        let max_w = chunks[4].width as usize;
         let mut list_lines = Vec::new();
         if self.branches.is_empty() {
             list_lines.push(Line::from(Span::styled(
@@ -2590,7 +2872,7 @@ impl App {
             }
         }
 
-        frame.render_widget(Paragraph::new(list_lines), chunks[3]);
+        frame.render_widget(Paragraph::new(list_lines), chunks[4]);
     }
 
     fn draw_shortcuts_panel(&self, frame: &mut Frame, area: Rect) {
@@ -2610,11 +2892,11 @@ impl App {
                 Style::default().fg(Color::Gray),
             )),
             Line::from(Span::styled(
-                "Ctrl+P 配AI · Ctrl+F Fetch",
+                "Ctrl+G 切仓 · Ctrl+F Fetch · Ctrl+P AI",
                 Style::default().fg(Color::DarkGray),
             )),
             Line::from(Span::styled(
-                "Tab 切栏 · Cmd/Ctrl+U 清行 · Esc退",
+                "Tab 切栏 · /ask+fe 联查前端 · Esc退",
                 Style::default().fg(Color::DarkGray),
             )),
         ];
