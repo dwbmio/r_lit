@@ -22,7 +22,7 @@ use tokio::process::Command;
 
 pub const API_BASE: &str = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications";
 pub const UPLOAD_BASE: &str =
-    "https://upload.androidpublisher.googleapis.com/upload/androidpublisher/v3/applications";
+    "https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications";
 pub const OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const PLAY_SCOPE: &str = "https://www.googleapis.com/auth/androidpublisher";
 
