@@ -344,3 +344,18 @@ accumulate to v1.0.
 
 - 2026-04-23 — initial commit based on Kenney tool analysis and v0.2 Day 1
   experience. Reviewed by the user.
+- 2026-12-04 — **AI-First Roadmap Revision (`v0.2.0+`, see `docs/ROADMAP.md`)**:
+  Approved by user to chase agent-first 3D modeling engines (benchmarking
+  against `wrong-nebula/forma`) while preserving Maquette's stylized game-asset
+  strengths. Explicitly updates three pre-v1.0 assumptions above:
+  1. **Zero-Bevy headless core starts in `v0.2.0`** (no longer deferred to v0.8):
+     `bevy` becomes `optional = true` under the `gui` feature so `maquette-cli`
+     builds in seconds, ships as a tiny binary, and stays WASM-capable.
+  2. **CLI / MCP authoring is promoted to a first-class surface (`v0.4.0+`)**:
+     alongside the 2D GUI canvas, `maquette-cli eval` (declarative DSL) and a
+     compact MCP server author assets directly while staying 100% compatible
+     with `.maq` v1–v4.
+  3. **3D vertical intervals & core low-poly primitives (`v0.5.0+`)**:
+     keep the GUI's top-down simplicity by default, while allowing schema v5
+     and CLI/DSL to express overhangs, heights > 8, and `Cube/Sphere/Cylinder/Cone/Wedge`
+     end-to-end with real UVs and embedded textures.

@@ -92,7 +92,7 @@ fn rebuild_cell_mesh(
         // a filled cell "shouldn't" happen (delete paths erase /
         // remap first), but we fall back to white rather than panic
         // so a stale preview can't crash the editor.
-        let color = palette.get(ci).unwrap_or(Color::WHITE);
+        let color: Color = palette.get(ci).map(Into::into).unwrap_or(Color::WHITE);
         let mesh = bucket_to_mesh(builder.with_world_origin(ox, oz));
         if mesh.count_vertices() == 0 {
             continue;
@@ -119,59 +119,10 @@ fn rebuild_cell_mesh(
         ));
     }
 
-    // Sphere-shape cells render as a vertical stack of unit spheres
-    // — one per layer — so a height-3 sphere column reads as three
-    // discrete balls rather than a stretched pill. Matches the
-    // "voxel-per-layer" semantics cube columns already have: height
-    // encodes stack count, not per-block scale.
-    //
-    // Placeholder path — the cube mesher is the only one the
-    // exporter currently consumes, so spheres are preview-only
-    // until the export pipeline grows shape support.
-    //
-    // Sharing the sphere `Mesh` handle across every sphere entity
-    // lets Bevy instance the draw call under the hood, which keeps
-    // performance bounded even for canvases heavy on spheres
-    // (worst case: 128 × 128 × MAX_HEIGHT = ~131k instances, still
-    // one-mesh-one-material).
-    let sphere_mesh = meshes.add(Sphere::new(CELL_SIZE * 0.5));
-    for inst in build_sphere_instances(&grid) {
-        let color = palette.get(inst.color_idx).unwrap_or(Color::WHITE);
-        let mat = build_slot_material(
-            &palette,
-            inst.color_idx,
-            color,
-            textured,
-            &mut texture_registry,
-            &mut images,
-        );
-        // Sharing a per-color material handle across every layer of
-        // the same column lets Bevy batch draws — allocating one
-        // material per layer would defeat the instancing win above.
-        let material = materials.add(mat);
-        let cx = ox + (inst.grid_x as f32 + 0.5) * CELL_SIZE;
-        let cz = oz + (inst.grid_z as f32 + 0.5) * CELL_SIZE;
-        let layers = inst.height.max(1);
-        for layer in 0..layers {
-            // Layer `i` sits between y=i and y=i+1, so its centre is
-            // at y=i+0.5. Matches the cube mesher's voxel placement
-            // exactly — top of a height-3 column ends at y=3 whether
-            // the shape is cube or sphere.
-            let cy = (layer as f32 + 0.5) * CELL_SIZE;
-            commands.spawn((
-                SphereCell,
-                Mesh3d(sphere_mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                OutlineVolume {
-                    visible: true,
-                    width: OUTLINE_WIDTH_PX,
-                    colour: Color::BLACK,
-                },
-                OutlineMode::ExtrudeFlat,
-                Transform::from_xyz(cx, cy, cz),
-            ));
-        }
-    }
+    // v0.5.0: Sphere/Cylinder/Cone/Wedge primitives and 3D spans are now
+    // emitted directly inside `build_color_buckets(&grid)` above, so no
+    // separate SphereCell entity loop is needed (avoids double-rendering).
+    let _ = build_sphere_instances(&grid);
 
     grid.dirty = false;
 }

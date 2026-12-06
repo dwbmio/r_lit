@@ -1,10 +1,10 @@
 # maquette
 
 - purpose: Kit-based low-poly 3D asset forge with dual GUI (`maquette`) and headless CLI (`maquette-cli`) frontends sharing a window-free core library
-- version: 0.1.1
+- version: 0.9.0
 - language: Rust (edition 2024)
-- binaries: `maquette` (requires `gui` feature, default), `maquette-cli` (no GUI deps required)
-- features: `default = ["gui"]`, `gui` (enables `bevy_egui`, `bevy_panorbit_camera`, `bevy_infinite_grid`, `bevy_mod_outline`, `rfd`)
+- binaries: `maquette` (requires `gui` feature, default), `maquette-cli` (zero Bevy/GUI deps)
+- features: `default = ["gui"]`, `gui` (enables `bevy`, `bevy_egui`, `bevy_panorbit_camera`, `bevy_infinite_grid`, `bevy_mod_outline`, `rfd`)
 - engine: bevy 0.18, bevy_egui 0.39, bevy_panorbit_camera 0.34, bevy_infinite_grid 0.18, bevy_mod_outline 0.12
 
 ## Build & Test
@@ -18,7 +18,13 @@
 - `export <input.maq> -o <out.glb|gltf> [--format glb|gltf] [--no-outline] [--outline-width 2.5] [--outline-color #000000]`
 - `info <input.maq>`
 - `validate <input.maq>`
-- `render <input.maq> -o <out.png> [--width 512] [--height 512] [--background #181a1e] [--ambient 0.35]`
+- `lint <input.maq> [--strict] [--compact] [--max-triangles 4096] [--max-materials 16] [--max-aspect-ratio 12.0]`
+- `eval [script.mqs|-] [--strict] [--maq <out.maq>] [-o <out.glb|gltf>] [--render <out.png>] [--view quad|iso|...] [--render-size 512]`
+- `spec`
+- `mcp` (stdio JSON-RPC 2.0 MCP server; 4 tools: `eval`, `inspect`, `tx`, `export`)
+- `polish <in.glb> -o <out.glb> [--height <m>] [--rot-x <deg>] [--no-ground] [--no-outline] [--outline-width 2.0] [--keep-pbr] [--max-tex <px>] [--posterize <steps>] [--collision] [--render <out.png>]`
+- `bridge [script|-] -o <out.glb> [--engine auto|maquette|forma] [--forma-bin <path>] [--height <m>] [--collision] [--render <out.png>]`
+- `render <input.maq> -o <out.png> [--width 512] [--height 512] [--background #181a1e] [--ambient 0.35] [--view iso|quad|front|back|right|left|top] [--outline]`
 - `palette export <input.maq> -o <colors.json>`
 - `palette import <input.maq> --from <colors.json> -o <out.maq>`
 - `texture gen --prompt <text> -o <out.png> [--provider mock|rustyme] [--seed 0] [--width 128] [--height 128] [--no-cache]`
@@ -30,7 +36,7 @@
 
 ## Module Layout
 
-- core_lib (`src/lib.rs`, window-free): `grid`, `mesher`, `project`, `export`, `render`, `palette_io`, `texture_meta`, `texgen`, `block_meta`
+- core_lib (`src/lib.rs`, window-free, zero-Bevy): `bridge`, `color`, `dsl`, `grid`, `lint`, `mcp`, `mesher`, `palette_io`, `polish`, `project`, `export`, `render`, `texture_meta`, `texgen`, `block_meta`
 - cli_bin: `src/bin/maquette_cli.rs`
 - gui_bin (`src/main.rs`): `ui`, `camera`, `scene`, `block_library`, `block_composer`, `preview_mesh`, `multiview`, `export_dialog`, `slot_texgen`, `texture_registry`, `toon`, `history`, `autosave`, `session`, `float_window`, `notify`, `cloud_status`, `fonts`
 

@@ -18,10 +18,13 @@
 //! * `4` — external service error (hfrog / Rustyme request failure).
 
 use std::fmt;
+use std::io::Read;
 use std::path::PathBuf;
 
-use bevy::prelude::Color;
 use clap::{Parser, Subcommand, ValueEnum};
+use maquette::bridge::{self, BridgeConfig, BridgeError, EngineChoice};
+use maquette::color::Color;
+use maquette::dsl::{self, DslError};
 use maquette::block_meta::{
     self,
     hfrog::{HfrogConfig, HfrogProvider},
@@ -29,9 +32,12 @@ use maquette::block_meta::{
 };
 use maquette::export::{self, ExportError, ExportFormat, ExportOptions, OutlineConfig};
 use maquette::grid::{Grid, Palette};
+use maquette::lint::{self, LintConfig};
+use maquette::mcp;
 use maquette::palette_io::{self, PaletteIoError};
+use maquette::polish::{self, PolishError, PolishOptions};
 use maquette::project::{self, ProjectError};
-use maquette::render::{self, RenderError, RenderOptions};
+use maquette::render::{self, RenderError, RenderOptions, RenderView};
 use maquette::texgen::{
     self, MockProvider, ProviderError, TextureProvider, TextureRequest,
     rustyme::{RustymeConfig, RustymeProvider},
@@ -49,6 +55,36 @@ static CONTRACT: Contract = Contract {
             .io(&[("input", Io::InputFile)]),
         CommandSpec::new("validate", Effects::ReadOnly)
             .io(&[("input", Io::InputFile)]),
+        CommandSpec::new("lint", Effects::ReadOnly)
+            .io(&[("input", Io::InputFile)]),
+        CommandSpec::new("eval", Effects::Pure)
+            .io(&[
+                ("script", Io::InputFile),
+                ("maq", Io::OutputFile),
+                ("out", Io::OutputFile),
+                ("render", Io::OutputFile),
+            ])
+            .stdin("Optional Maq-Script text when script path is omitted or `-`."),
+        CommandSpec::new("spec", Effects::ReadOnly),
+        CommandSpec::new("mcp", Effects::LocalWrite)
+            .stdin("Line-delimited JSON-RPC 2.0 MCP requests.")
+            .note("Stdio MCP server exposing 4 tools: eval, inspect, tx, export."),
+        CommandSpec::new("polish", Effects::Pure)
+            .io(&[
+                ("input", Io::InputFile),
+                ("out", Io::OutputFile),
+                ("render", Io::OutputFile),
+            ])
+            .note("Pure-Rust game-asset finishing pipeline for any external .glb (Forma/Meshy/Blender/Maquette)."),
+        CommandSpec::new("bridge", Effects::External)
+            .io(&[
+                ("script", Io::InputFile),
+                ("out", Io::OutputFile),
+                ("render", Io::OutputFile),
+            ])
+            .stdin("Optional Maq-Script or Forma-Pipe source when script path is omitted or `-`.")
+            .env(&["MAQUETTE_FORMA_BIN"])
+            .note("Dual-engine router: native Maq-Script or isolated external `forma` subprocess -> `polish` game GLB."),
         CommandSpec::new("render", Effects::Pure)
             .io(&[("input", Io::InputFile), ("out", Io::OutputFile)]),
         CommandSpec::new("palette export", Effects::Pure)
@@ -98,9 +134,28 @@ enum Command {
     /// Load a `.maq` file and verify its structure. Non-zero exit on
     /// any failure.
     Validate(ValidateArgs),
-    /// Render an isometric PNG preview of a `.maq` project using the
-    /// pure-CPU rasterizer. Useful for CI thumbnails, docs, and
-    /// headless regression testing.
+    /// Run deterministic Layer A geometry & game-asset quality lint
+    /// (watertightness, non-manifold edges, disconnected islands, budgets).
+    Lint(LintArgs),
+    /// Evaluate a declarative `Maq-Script` in 1 turn: build, lint, and
+    /// optionally write `.maq`, `.glb`/`.gltf`, and a 4-view `.png` preview.
+    Eval(EvalArgs),
+    /// Print the compact `Maq-Script` language reference (~380 tokens)
+    /// for AI agents.
+    Spec,
+    /// Run the zero-dependency stdio JSON-RPC 2.0 MCP server (4 tools:
+    /// eval, inspect, tx, export).
+    Mcp,
+    /// Polish any external `.glb` (Forma, Meshy, Blender, Maquette) into a
+    /// game-ready stylized `.glb` (ground, scale, smooth Toon outline,
+    /// texture shrink/posterize, collision box, lint, 4-view PNG).
+    Polish(PolishArgs),
+    /// Dual-engine modeling bridge: auto-route `Maq-Script` (native) or
+    /// `Forma-Pipe` (isolated external `forma` subprocess) into `polish`
+    /// to emit a game-ready stylized `.glb` + 4-view PNG.
+    Bridge(BridgeArgs),
+    /// Render an isometric, cardinal, or 4-view quad studio PNG preview
+    /// using the pure-CPU rasterizer.
     Render(RenderArgs),
     /// Share palettes across projects as `colors.json` documents.
     Palette(PaletteArgs),
@@ -336,6 +391,198 @@ struct ValidateArgs {
 }
 
 #[derive(Parser, Debug)]
+struct LintArgs {
+    /// Input `.maq` project file.
+    input: PathBuf,
+    /// Fail (exit 3) on warnings as well as errors.
+    #[arg(long, default_value_t = false)]
+    strict: bool,
+    /// Print only the single-line compact observation summary.
+    #[arg(long, default_value_t = false)]
+    compact: bool,
+    /// Triangle count warning threshold.
+    #[arg(long, default_value_t = 4096)]
+    max_triangles: usize,
+    /// Material slot warning threshold.
+    #[arg(long, default_value_t = 16)]
+    max_materials: usize,
+    /// Bounding-box aspect ratio warning threshold.
+    #[arg(long, default_value_t = 12.0)]
+    max_aspect_ratio: f32,
+}
+
+#[derive(Parser, Debug)]
+struct EvalArgs {
+    /// Input `.mqs` script file, or `-`/omitted to read from stdin.
+    script: Option<PathBuf>,
+    /// Reject warnings as well as errors (exit 3, nothing written).
+    #[arg(long, default_value_t = false)]
+    strict: bool,
+    /// Optionally save the built project as a `.maq` file (GUI-editable).
+    #[arg(long)]
+    maq: Option<PathBuf>,
+    /// Optionally export `.glb` / `.gltf` in the same turn.
+    #[arg(short, long)]
+    out: Option<PathBuf>,
+    /// Disable inverted-hull outline on `--out` GLB/glTF export.
+    #[arg(long, default_value_t = false)]
+    no_outline: bool,
+    /// Outline thickness percent for `--out` export.
+    #[arg(long, default_value_t = 2.5)]
+    outline_width: f32,
+    /// Outline hex color `#RRGGBB` for `--out` export.
+    #[arg(long, default_value = "#000000")]
+    outline_color: String,
+    /// Optionally render a pure-CPU PNG preview in the same turn.
+    #[arg(long)]
+    render: Option<PathBuf>,
+    /// Preview camera view for `--render` (defaults to 4-view `quad`).
+    #[arg(long, value_enum, default_value_t = ViewArg::Quad)]
+    view: ViewArg,
+    /// Preview width/height in pixels for `--render`.
+    #[arg(long, default_value_t = render::DEFAULT_SIZE)]
+    render_size: u32,
+    /// Disable silhouette outline on `--render` preview.
+    #[arg(long, default_value_t = false)]
+    no_render_outline: bool,
+}
+
+#[derive(Parser, Debug)]
+struct PolishArgs {
+    /// Input `.glb` file (from Forma, Meshy, Blender, or Maquette).
+    input: PathBuf,
+    /// Output polished `.glb` path.
+    #[arg(short, long)]
+    out: PathBuf,
+    /// Do not re-center XZ or ground `min_y = 0`.
+    #[arg(long, default_value_t = false)]
+    no_ground: bool,
+    /// Optional uniform target height in meters (e.g. `1.8`).
+    #[arg(long)]
+    height: Option<f32>,
+    /// Optional X-axis rotation in degrees (e.g. `-90` for Z-up imports).
+    #[arg(long, default_value_t = 0.0)]
+    rot_x: f32,
+    /// Skip baking the smooth-normal inverted-hull Toon outline mesh.
+    #[arg(long, default_value_t = false)]
+    no_outline: bool,
+    /// Outline extrusion percent of bounding diagonal (`0..=10`).
+    #[arg(long, default_value_t = 2.0)]
+    outline_width: f32,
+    /// Outline hex color `#RRGGBB`.
+    #[arg(long, default_value = "#000000")]
+    outline_color: String,
+    /// Keep PBR materials instead of stripping to `KHR_materials_unlit`.
+    #[arg(long, default_value_t = false)]
+    keep_pbr: bool,
+    /// Optional max embedded PNG texture dimension (e.g. `128`).
+    #[arg(long)]
+    max_tex: Option<u32>,
+    /// Optional Toon color-band posterization levels (e.g. `5`).
+    #[arg(long)]
+    posterize: Option<u8>,
+    /// Attach a `UCX_Collision` bounding-box collision mesh node.
+    #[arg(long, default_value_t = false)]
+    collision: bool,
+    /// Optionally render a pure-CPU preview PNG of the polished asset.
+    #[arg(long)]
+    render: Option<PathBuf>,
+    /// Preview camera view for `--render` (default `quad`).
+    #[arg(long, value_enum, default_value_t = ViewArg::Quad)]
+    view: ViewArg,
+    /// Preview width/height in pixels for `--render`.
+    #[arg(long, default_value_t = render::DEFAULT_SIZE)]
+    render_size: u32,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum EngineArg {
+    Auto,
+    Maquette,
+    Forma,
+}
+
+impl From<EngineArg> for EngineChoice {
+    fn from(e: EngineArg) -> Self {
+        match e {
+            EngineArg::Auto => EngineChoice::Auto,
+            EngineArg::Maquette => EngineChoice::Maquette,
+            EngineArg::Forma => EngineChoice::Forma,
+        }
+    }
+}
+
+#[derive(Parser, Debug)]
+struct BridgeArgs {
+    /// Input script file (`.mqs` or `.forma`), or `-`/omitted for stdin.
+    script: Option<PathBuf>,
+    /// Output polished game-ready `.glb` path.
+    #[arg(short, long)]
+    out: PathBuf,
+    /// Engine routing mode (`auto` detects `Maq-Script` vs `Forma-Pipe`).
+    #[arg(long, value_enum, default_value_t = EngineArg::Auto)]
+    engine: EngineArg,
+    /// Optional explicit path to external `forma` executable (or set `MAQUETTE_FORMA_BIN`).
+    #[arg(long)]
+    forma_bin: Option<PathBuf>,
+    /// Disable strict validation during geometry generation.
+    #[arg(long, default_value_t = false)]
+    no_strict: bool,
+    /// Optional target height in meters after grounding.
+    #[arg(long)]
+    height: Option<f32>,
+    /// Skip baking smooth-normal Toon outline mesh.
+    #[arg(long, default_value_t = false)]
+    no_outline: bool,
+    /// Outline extrusion percent of bounding diagonal (`0..=10`).
+    #[arg(long, default_value_t = 2.0)]
+    outline_width: f32,
+    /// Outline hex color `#RRGGBB`.
+    #[arg(long, default_value = "#000000")]
+    outline_color: String,
+    /// Keep PBR materials instead of stripping to `KHR_materials_unlit`.
+    #[arg(long, default_value_t = false)]
+    keep_pbr: bool,
+    /// Attach a `UCX_Collision` bounding-box collision hull node.
+    #[arg(long, default_value_t = false)]
+    collision: bool,
+    /// Optionally render a pure-CPU preview PNG of the polished asset.
+    #[arg(long)]
+    render: Option<PathBuf>,
+    /// Preview camera view for `--render` (default `quad`).
+    #[arg(long, value_enum, default_value_t = ViewArg::Quad)]
+    view: ViewArg,
+    /// Preview width/height in pixels for `--render`.
+    #[arg(long, default_value_t = render::DEFAULT_SIZE)]
+    render_size: u32,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum ViewArg {
+    Iso,
+    Quad,
+    Front,
+    Back,
+    Right,
+    Left,
+    Top,
+}
+
+impl From<ViewArg> for RenderView {
+    fn from(v: ViewArg) -> Self {
+        match v {
+            ViewArg::Iso => RenderView::Iso,
+            ViewArg::Quad => RenderView::Quad,
+            ViewArg::Front => RenderView::Front,
+            ViewArg::Back => RenderView::Back,
+            ViewArg::Right => RenderView::Right,
+            ViewArg::Left => RenderView::Left,
+            ViewArg::Top => RenderView::Top,
+        }
+    }
+}
+
+#[derive(Parser, Debug)]
 struct RenderArgs {
     /// Input `.maq` project file.
     input: PathBuf,
@@ -354,6 +601,12 @@ struct RenderArgs {
     /// Ambient luminance floor, 0..=1. Higher values flatten shading.
     #[arg(long, default_value_t = 0.35)]
     ambient: f32,
+    /// Camera preset (`iso`, `quad` 4-view studio grid, or cardinal views).
+    #[arg(long, value_enum, default_value_t = ViewArg::Iso)]
+    view: ViewArg,
+    /// Draw a crisp 1-pixel silhouette & depth-jump outline pass.
+    #[arg(long, default_value_t = false)]
+    outline: bool,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -374,7 +627,11 @@ impl From<FormatArg> for ExportFormat {
 #[derive(Debug)]
 enum CliError {
     Usage(String),
+    Input(String),
     External(String),
+    Dsl(DslError),
+    Polish(PolishError),
+    Bridge(BridgeError),
     Project(ProjectError),
     Export(ExportError),
     Palette(PaletteIoError),
@@ -388,7 +645,10 @@ enum CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(msg) | Self::External(msg) => f.write_str(msg),
+            Self::Usage(msg) | Self::Input(msg) | Self::External(msg) => f.write_str(msg),
+            Self::Dsl(e) => fmt::Display::fmt(e, f),
+            Self::Polish(e) => fmt::Display::fmt(e, f),
+            Self::Bridge(e) => fmt::Display::fmt(e, f),
             Self::Project(e) => fmt::Display::fmt(e, f),
             Self::Export(e) => fmt::Display::fmt(e, f),
             Self::Palette(e) => fmt::Display::fmt(e, f),
@@ -401,6 +661,15 @@ impl fmt::Display for CliError {
     }
 }
 
+impl From<DslError> for CliError {
+    fn from(e: DslError) -> Self { Self::Dsl(e) }
+}
+impl From<PolishError> for CliError {
+    fn from(e: PolishError) -> Self { Self::Polish(e) }
+}
+impl From<BridgeError> for CliError {
+    fn from(e: BridgeError) -> Self { Self::Bridge(e) }
+}
 impl From<ProjectError> for CliError {
     fn from(e: ProjectError) -> Self { Self::Project(e) }
 }
@@ -430,6 +699,18 @@ impl CliError {
     fn kind(&self) -> ErrorKind {
         match self {
             Self::Usage(_) => ErrorKind::Usage,
+            Self::Input(_) | Self::Dsl(_) => ErrorKind::Input,
+            Self::Polish(e) => match e {
+                PolishError::Io(io) => rlit_cli::io_error_kind(io),
+                PolishError::Gltf(_) | PolishError::Empty => ErrorKind::Input,
+                PolishError::Png(_) | PolishError::Render(_) | PolishError::Json(_) => ErrorKind::Runtime,
+            },
+            Self::Bridge(e) => match e {
+                BridgeError::FormaNotInstalled | BridgeError::FormaFailed { .. } => ErrorKind::External,
+                BridgeError::Dsl(_) => ErrorKind::Input,
+                BridgeError::Io(io) => rlit_cli::io_error_kind(io),
+                BridgeError::Export(_) | BridgeError::Polish(_) => ErrorKind::Runtime,
+            },
             Self::External(_) => ErrorKind::External,
             Self::Project(e) => match e {
                 ProjectError::Io(io) => rlit_cli::io_error_kind(io),
@@ -482,6 +763,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Command::Export(args) => cmd_export(args),
         Command::Info(args) => cmd_info(args),
         Command::Validate(args) => cmd_validate(args),
+        Command::Lint(args) => cmd_lint(args),
+        Command::Eval(args) => cmd_eval(args),
+        Command::Spec => cmd_spec(),
+        Command::Mcp => cmd_mcp(),
+        Command::Polish(args) => cmd_polish(args),
+        Command::Bridge(args) => cmd_bridge(args),
         Command::Render(args) => cmd_render(args),
         Command::Palette(args) => match args.action {
             PaletteAction::Export(a) => cmd_palette_export(a),
@@ -536,10 +823,8 @@ fn cmd_texture_gen(args: TextureGenArgs) -> Result<(), CliError> {
         texgen::default_cache_dir()
     };
     let bytes = texgen::generate_cached(provider.as_ref(), &request, cache_dir.as_deref())?;
-    if let Some(parent) = args.out.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = args.out.parent() && !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&args.out, bytes.as_slice())?;
     let cache_key = request.cache_key();
@@ -813,6 +1098,9 @@ fn shape_label(s: maquette::grid::ShapeKind) -> &'static str {
     match s {
         ShapeKind::Cube => "cube",
         ShapeKind::Sphere => "sphere",
+        ShapeKind::Cylinder => "cylinder",
+        ShapeKind::Cone => "cone",
+        ShapeKind::Wedge => "wedge",
     }
 }
 
@@ -827,11 +1115,241 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn cmd_spec() -> Result<(), CliError> {
+    rlit_cli::set_data(json!({
+        "dialect": "maq-script",
+        "version": env!("CARGO_PKG_VERSION"),
+        "spec": dsl::SPEC_TEXT,
+    }));
+    if !rlit_cli::json_mode() {
+        print!("{}", dsl::SPEC_TEXT);
+    }
+    Ok(())
+}
+
+fn cmd_mcp() -> Result<(), CliError> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    mcp::serve_stdio(stdin.lock(), stdout.lock())?;
+    Ok(())
+}
+
+fn cmd_polish(args: PolishArgs) -> Result<(), CliError> {
+    let opts = PolishOptions {
+        ground: !args.no_ground,
+        target_height: args.height,
+        rot_x_deg: args.rot_x,
+        outline: !args.no_outline,
+        outline_width_pct: args.outline_width,
+        outline_color: parse_hex_color(&args.outline_color).map_err(CliError::Usage)?,
+        strip_pbr: !args.keep_pbr,
+        max_tex: args.max_tex,
+        posterize_steps: args.posterize,
+        collision_box: args.collision,
+    };
+    let view: RenderView = args.view.into();
+    let render_arg = args.render.as_deref().map(|p| (p, view, args.render_size));
+    let report = polish::polish_glb(&args.input, &args.out, &opts, render_arg)?;
+    rlit_cli::add_artifact(&args.out, "model");
+    if let Some(rp) = &args.render {
+        rlit_cli::add_artifact(rp, "image");
+    }
+    rlit_cli::set_data(&report);
+    if !rlit_cli::json_mode() {
+        println!("{}", report.compact);
+    }
+    Ok(())
+}
+
+fn cmd_bridge(args: BridgeArgs) -> Result<(), CliError> {
+    let source = match args.script.as_deref() {
+        None => {
+            let mut s = String::new();
+            std::io::stdin().read_to_string(&mut s)?;
+            s
+        }
+        Some(p) if p.as_os_str() == "-" => {
+            let mut s = String::new();
+            std::io::stdin().read_to_string(&mut s)?;
+            s
+        }
+        Some(p) => std::fs::read_to_string(p)?,
+    };
+
+    let polish_opts = PolishOptions {
+        ground: true,
+        target_height: args.height,
+        outline: !args.no_outline,
+        outline_width_pct: args.outline_width,
+        outline_color: parse_hex_color(&args.outline_color).map_err(CliError::Usage)?,
+        strip_pbr: !args.keep_pbr,
+        collision_box: args.collision,
+        ..PolishOptions::default()
+    };
+    let bridge_cfg = BridgeConfig {
+        forma_bin: args.forma_bin,
+        forma_prefix_args: Vec::new(),
+        strict: !args.no_strict,
+    };
+    let view: RenderView = args.view.into();
+    let render_arg = args.render.as_deref().map(|p| (p, view, args.render_size));
+
+    let report = bridge::run_bridge(
+        &source,
+        args.engine.into(),
+        &args.out,
+        &polish_opts,
+        render_arg,
+        &bridge_cfg,
+    )?;
+
+    rlit_cli::add_artifact(&args.out, "model");
+    if let Some(rp) = &args.render {
+        rlit_cli::add_artifact(rp, "image");
+    }
+    rlit_cli::set_data(&report);
+    if !rlit_cli::json_mode() {
+        println!(
+            "[{:?} {:.1}ms -> polish {:.1}ms] {}",
+            report.engine, report.generate_ms, report.polish_ms, report.polish.compact
+        );
+    }
+    Ok(())
+}
+
+fn cmd_eval(args: EvalArgs) -> Result<(), CliError> {
+    let source = match args.script.as_deref() {
+        None => {
+            let mut s = String::new();
+            std::io::stdin().read_to_string(&mut s)?;
+            s
+        }
+        Some(p) if p.as_os_str() == "-" => {
+            let mut s = String::new();
+            std::io::stdin().read_to_string(&mut s)?;
+            s
+        }
+        Some(p) => std::fs::read_to_string(p)?,
+    };
+
+    let outcome = dsl::eval_script(&source, args.strict, &LintConfig::default())?;
+
+    if let Some(maq_path) = &args.maq {
+        if let Some(parent) = maq_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        project::write_project_with_meta(maq_path, &outcome.grid, &outcome.palette, &outcome.meta)?;
+        rlit_cli::add_artifact(maq_path, "project");
+    }
+
+    if let Some(out_path) = &args.out {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let format = match out_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("gltf") => ExportFormat::Gltf,
+            _ => ExportFormat::Glb,
+        };
+        let outline = OutlineConfig {
+            enabled: !args.no_outline,
+            width_pct: args.outline_width,
+            color: parse_hex_color(&args.outline_color).map_err(CliError::Usage)?,
+        };
+        let opts = ExportOptions {
+            path: out_path.clone(),
+            format,
+            outline,
+        };
+        export::write(&outcome.grid, &outcome.palette, &opts)?;
+        rlit_cli::add_artifact(out_path, "model");
+    }
+
+    if let Some(render_path) = &args.render {
+        if let Some(parent) = render_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let opts = RenderOptions {
+            width: args.render_size,
+            height: args.render_size,
+            view: args.view.into(),
+            outline: !args.no_render_outline,
+            ..RenderOptions::default()
+        };
+        render::write_png(&outcome.grid, &outcome.palette, &opts, render_path)?;
+        rlit_cli::add_artifact(render_path, "image");
+    }
+
+    rlit_cli::set_data(json!({
+        "statements": outcome.statements_executed,
+        "lint": outcome.lint,
+        "maq": args.maq,
+        "out": args.out,
+        "render": args.render,
+    }));
+
+    if !rlit_cli::json_mode() {
+        println!("{}", outcome.lint.compact);
+    }
+
+    if !outcome.lint.ok {
+        return Err(CliError::Input(format!(
+            "eval produced invalid geometry: {}",
+            outcome.lint.compact
+        )));
+    }
+    Ok(())
+}
+
+fn cmd_lint(args: LintArgs) -> Result<(), CliError> {
+    let (grid, palette) = project::read_project(&args.input)?;
+    let cfg = LintConfig {
+        max_triangles: args.max_triangles,
+        max_materials: args.max_materials,
+        max_aspect_ratio: args.max_aspect_ratio,
+    };
+    let report = lint::lint_project(&grid, &palette, &cfg);
+    rlit_cli::set_data(&report);
+
+    if !rlit_cli::json_mode() {
+        println!("{}", report.compact);
+        if !args.compact {
+            for f in &report.findings {
+                let tag = match f.severity {
+                    lint::Severity::Error => "ERROR",
+                    lint::Severity::Warning => "WARN ",
+                };
+                println!("  [{tag}] {}: {}", f.code, f.message);
+            }
+        }
+    }
+
+    if !report.passed(args.strict) {
+        return Err(CliError::Input(format!(
+            "lint failed ({}): {}",
+            if args.strict { "strict" } else { "errors" },
+            report.compact
+        )));
+    }
+    Ok(())
+}
+
 fn cmd_render(args: RenderArgs) -> Result<(), CliError> {
     let (grid, palette) = project::read_project(&args.input)?;
     let bg = parse_hex_color(&args.background)
         .map_err(CliError::Usage)?
         .to_srgba();
+    let view: RenderView = args.view.into();
     let opts = RenderOptions {
         width: args.width,
         height: args.height,
@@ -841,6 +1359,8 @@ fn cmd_render(args: RenderArgs) -> Result<(), CliError> {
             (bg.blue * 255.0 + 0.5) as u8,
         ],
         ambient: args.ambient.clamp(0.0, 1.0),
+        view,
+        outline: args.outline,
         ..RenderOptions::default()
     };
     render::write_png(&grid, &palette, &opts, &args.out)?;
@@ -849,6 +1369,8 @@ fn cmd_render(args: RenderArgs) -> Result<(), CliError> {
         "out": args.out,
         "width": opts.width,
         "height": opts.height,
+        "view": view.label().to_ascii_lowercase(),
+        "outline": opts.outline,
     }));
     Ok(())
 }

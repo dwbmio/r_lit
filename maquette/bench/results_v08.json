@@ -1,0 +1,175 @@
+{
+  "version": "0.8.0",
+  "cli_bytes": 4287776,
+  "mcp_tools": 4,
+  "mcp_schema_bytes": 1799,
+  "mcp_schema_approx_tokens": 450,
+  "forma_track_mode": "offline_shim",
+  "tasks_passed": 16,
+  "tasks_total": 16,
+  "track1_median_ms": 6.46,
+  "track2_median_ms": 36.91,
+  "median_tokens": 42,
+  "tasks": [
+    {
+      "track": "maquette_native",
+      "name": "01_cottage",
+      "passed": true,
+      "ms": 9.58,
+      "approx_tokens": 88,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=296 T=146 M=4 | size=(12.0,8.0,12.0) vol=361.00 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "02_chest",
+      "passed": true,
+      "ms": 8.24,
+      "approx_tokens": 46,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=140 T=70 M=3 | size=(8.0,5.0,6.0) vol=206.00 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "03_oak_tree",
+      "passed": true,
+      "ms": 7.78,
+      "approx_tokens": 58,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=496 T=224 M=4 | size=(7.0,8.0,7.0) vol=155.75 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "04_streetlamp",
+      "passed": true,
+      "ms": 6.89,
+      "approx_tokens": 58,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=696 T=240 M=3 | size=(4.0,8.0,2.0) vol=13.21 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "05_arch_bridge",
+      "passed": true,
+      "ms": 6.46,
+      "approx_tokens": 42,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=96 T=48 M=2 | size=(10.0,5.0,4.0) vol=132.00 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "06_wood_table",
+      "passed": true,
+      "ms": 6.2,
+      "approx_tokens": 38,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=112 T=56 M=2 | size=(6.0,4.0,4.0) vol=36.00 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "07_stone_gate",
+      "passed": true,
+      "ms": 5.87,
+      "approx_tokens": 38,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=80 T=40 M=2 | size=(10.0,8.0,4.0) vol=184.00 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "08_broadsword",
+      "passed": true,
+      "ms": 5.51,
+      "approx_tokens": 68,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=288 T=108 M=4 | size=(5.0,11.0,2.0) vol=16.00 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "09_campfire",
+      "passed": true,
+      "ms": 6.26,
+      "approx_tokens": 68,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=792 T=300 M=4 | size=(7.0,4.0,7.0) vol=33.98 | err=0 warn=0"
+    },
+    {
+      "track": "maquette_native",
+      "name": "10_watchtower",
+      "passed": true,
+      "ms": 5.74,
+      "approx_tokens": 66,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "OK | WT=ok NM=0 B=0 C=1 | V=168 T=72 M=2 | size=(8.0,12.0,8.0) vol=284.75 | err=0 warn=0"
+    },
+    {
+      "track": "forma_bridge(offline_shim)",
+      "name": "11_anvil",
+      "passed": true,
+      "ms": 503.13,
+      "approx_tokens": 26,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "POLISHED | WT=ok NM=0 B=0 | V=88 T=44 M=1 | size=(1.92,1.20,0.96) grounded=true | outline=true tex=0 col=true"
+    },
+    {
+      "track": "forma_bridge(offline_shim)",
+      "name": "12_gear_prop",
+      "passed": true,
+      "ms": 43.4,
+      "approx_tokens": 21,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "POLISHED | WT=ok NM=0 B=0 | V=160 T=80 M=1 | size=(4.20,1.20,4.20) grounded=true | outline=true tex=0 col=true"
+    },
+    {
+      "track": "forma_bridge(offline_shim)",
+      "name": "13_signpost",
+      "passed": true,
+      "ms": 35.75,
+      "approx_tokens": 18,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "POLISHED | WT=ok NM=0 B=0 | V=168 T=60 M=1 | size=(0.60,1.20,0.15) grounded=true | outline=true tex=0 col=true"
+    },
+    {
+      "track": "forma_bridge(offline_shim)",
+      "name": "14_tankard",
+      "passed": true,
+      "ms": 35.38,
+      "approx_tokens": 38,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "POLISHED | WT=ok NM=0 B=0 | V=168 T=60 M=1 | size=(0.90,1.20,0.30) grounded=true | outline=true tex=0 col=true"
+    },
+    {
+      "track": "forma_bridge(offline_shim)",
+      "name": "15_lock_clasp",
+      "passed": true,
+      "ms": 36.91,
+      "approx_tokens": 24,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "POLISHED | WT=ok NM=0 B=0 | V=64 T=32 M=1 | size=(0.80,1.20,0.40) grounded=true | outline=true tex=0 col=true"
+    },
+    {
+      "track": "forma_bridge(offline_shim)",
+      "name": "16_column_arch",
+      "passed": true,
+      "ms": 35.11,
+      "approx_tokens": 16,
+      "watertight": true,
+      "non_manifold": 0,
+      "compact": "POLISHED | WT=ok NM=0 B=0 | V=56 T=28 M=1 | size=(1.03,1.20,0.34) grounded=true | outline=true tex=0 col=true"
+    }
+  ]
+}

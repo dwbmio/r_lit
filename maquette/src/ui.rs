@@ -647,7 +647,7 @@ fn ui_system(
                 OutlineConfig {
                     enabled: draft.outline_enabled,
                     width_pct: draft.outline_width_pct,
-                    color: Color::srgb(r, g, b),
+                    color: maquette::color::Color::srgb(r, g, b),
                 },
                 default_name,
                 filter_name.to_string(),
@@ -1123,7 +1123,7 @@ fn paint_canvas(
 fn draw_shape_glyph(painter: &egui::Painter, cell_rect: egui::Rect, shape: ShapeKind) {
     match shape {
         ShapeKind::Cube => {}
-        ShapeKind::Sphere => {
+        ShapeKind::Sphere | ShapeKind::Cylinder | ShapeKind::Cone | ShapeKind::Wedge => {
             let side = cell_rect.width().min(cell_rect.height());
             // Skip glyph on tiny cells — below ~10px the ring
             // becomes indistinguishable from noise. Users on
@@ -1422,7 +1422,7 @@ fn palette_bar(
         // `palette` inside per-slot callbacks (context menus, the
         // color editor) without fighting the iterator's immutable
         // borrow.
-        let live: Vec<(u8, Color)> = palette.iter_live().collect();
+        let live: Vec<(u8, maquette::color::Color)> = palette.iter_live().collect();
 
         for (slot_idx, color) in live {
             let (rect, response) =
@@ -1480,7 +1480,7 @@ fn palette_bar(
                     color.to_srgba().blue,
                 ];
                 if ui.color_edit_button_rgb(&mut rgb).changed() {
-                    palette.update(slot_idx, Color::srgb(rgb[0], rgb[1], rgb[2]));
+                    palette.update(slot_idx, maquette::color::Color::srgb(rgb[0], rgb[1], rgb[2]));
                 }
                 ui.separator();
 
@@ -1635,15 +1635,16 @@ fn palette_bar(
             .on_hover_text("Add a new palette color")
             .clicked()
             .then(|| {
-                let base = palette
+                let base: Color = palette
                     .get(palette.selected)
+                    .map(Into::into)
                     .unwrap_or(Color::srgb(0.5, 0.5, 0.5));
                 let hsla = Hsla::from(base);
                 let new_color = Color::from(Hsla {
                     hue: (hsla.hue + 45.0).rem_euclid(360.0),
                     ..hsla
                 });
-                if let Some(new_idx) = palette.add(new_color) {
+                if let Some(new_idx) = palette.add(new_color.into()) {
                     palette.selected = new_idx;
                 }
             });
@@ -1704,7 +1705,7 @@ fn delete_color_modal(
                 draft.remap_to = None;
             }
 
-            let alternatives: Vec<(u8, Color)> = palette
+            let alternatives: Vec<(u8, maquette::color::Color)> = palette
                 .iter_live()
                 .filter(|(i, _)| *i != draft.idx)
                 .collect();
@@ -2673,8 +2674,8 @@ fn draw_pip_axes(
     }
 }
 
-fn to_egui_color(c: Color) -> egui::Color32 {
-    let s = c.to_srgba();
+fn to_egui_color(c: impl Into<maquette::color::Color>) -> egui::Color32 {
+    let s = c.into().to_srgba();
     egui::Color32::from_rgba_unmultiplied(
         (s.red.clamp(0.0, 1.0) * 255.0) as u8,
         (s.green.clamp(0.0, 1.0) * 255.0) as u8,

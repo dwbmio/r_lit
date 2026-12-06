@@ -2,11 +2,11 @@
 
 > Kit-based low-poly asset forge — stack blocks, paint textures, export 3D models and 2D isometric renders.
 
-**Maquette** (v0.1.1) is a Rust desktop modeling tool and headless CLI for indie game developers who want to assemble low-poly voxel/kit props without firing up Blender. It splits cleanly into a **window-free core library** (`maquette`), a **headless CLI** (`maquette-cli`), and a **Bevy + egui desktop GUI** (`maquette`).
+**Maquette** (v0.9.0) is a Rust desktop modeling tool and headless CLI for indie game developers who want to assemble low-poly voxel/kit props without firing up Blender. It splits cleanly into a **window-free, zero-Bevy core library** (`maquette`), a **headless CLI** (`maquette-cli`), an **opt-in WebAssembly target** (`maquette/wasm`), and a **Bevy + egui desktop GUI** (`maquette`).
 
 ## Highlights
 
-- **Headless / GUI Split**: `maquette-cli` compiles with `--no-default-features --bin maquette-cli` (zero `bevy_egui` / `wgpu` windowing overhead) for CI pipelines, thumbnails, and batch exports.
+- **Headless / GUI Split (Zero-Bevy CLI)**: `maquette-cli` compiles with `--no-default-features --bin maquette-cli` with **zero transitive `bevy` / `wgpu` dependency** for fast CI builds, tiny binaries, thumbnails, and batch exports.
 - **Voxel/Kit Modeling & Composer**: 2D/3D grid editing, multi-block composer (`block_composer`), built-in 12-block library plus optional `hfrog` cloud block-meta sync (`block_meta`), undo/redo (`history`), and `.maq` project save/load with autosave.
 - **glTF 2.0 / GLB Export**: Exports composed scenes to `.glb` or `.gltf` with optional inverted-hull outline baking (`--outline-width`, `--outline-color`, `--no-outline`), shared by GUI `File -> Export` and `maquette-cli export`.
 - **Pure-CPU Isometric Renderer**: `maquette-cli render` rasterizes `.maq` projects to PNG thumbnails without requiring a GPU or windowing session.
@@ -17,7 +17,7 @@
 
 | Component | Crate | Version |
 |---|---|---|
-| Core / ECS / 3D | `bevy` | 0.18 |
+| Core / ECS / 3D (`gui` feature) | `bevy` | 0.18 |
 | GUI panels (`gui` feature) | `bevy_egui` | 0.39 |
 | Camera (`gui` feature) | `bevy_panorbit_camera` | 0.34 |
 | Ground grid (`gui` feature) | `bevy_infinite_grid` | 0.18 |
@@ -54,17 +54,28 @@ just build maquette release
 ## CLI Usage (`maquette-cli`)
 
 ```bash
+# One-turn AI modeling via declarative Maq-Script (build + strict lint + .maq + .glb + 4-view PNG)
+maquette-cli spec
+maquette-cli eval --strict --maq cottage.maq --out cottage.glb --render cottage.png <<'EOF'
+canvas 12 12
+pal wall=#e8dcc8 roof=#b84a39 grass=#4d8c4a
+fill 0 0 12 12 h=1 c=grass
+wall 2 2 8 8 h=4 c=wall
+box 3 3 6 6 h=6 c=roof
+EOF
+
 # Export .maq project to GLB / glTF (with optional inverted-hull outline)
 maquette-cli export scene.maq -o scene.glb
 maquette-cli export scene.maq -o scene.gltf --no-outline
 
-# Inspect and validate .maq files (`--json` is global per rlit_cli; `__schema` dumps JSON Schema)
+# Inspect, validate, and run deterministic Layer A geometry lint
 maquette-cli info scene.maq --json
 maquette-cli validate scene.maq
+maquette-cli lint scene.maq --strict --json
 maquette-cli __schema
 
-# Render pure-CPU isometric PNG thumbnail
-maquette-cli render scene.maq -o preview.png --width 512 --height 512 --background '#181a1e'
+# Render pure-CPU isometric or 4-view quad studio PNG preview (optional --outline)
+maquette-cli render scene.maq -o preview.png --view quad --outline --width 512 --height 512
 
 # Palette import / export
 maquette-cli palette export scene.maq -o colors.json
@@ -89,6 +100,7 @@ src/
 ├── bin/
 │   └── maquette_cli.rs # Headless CLI binary (`maquette-cli`)
 ├── main.rs             # Bevy + egui GUI binary (`maquette`)
+├── color.rs            # Pure-Rust sRGB/linear color (bridges to Bevy under `gui`)
 ├── grid.rs             # 2D/voxel grid model & palette
 ├── mesher.rs           # Voxel grid -> triangle mesh builder
 ├── project.rs          # `.maq` project format serde load/save

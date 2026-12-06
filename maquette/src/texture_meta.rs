@@ -24,10 +24,12 @@
 //! blast radius of v0.10 C across the existing call sites that read
 //! `palette.colors`.
 
-use bevy::prelude::Color;
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::block_meta::BlockMeta;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::color::Color;
 
 /// How a generated texture is referenced from a `.maq` file.
 ///
@@ -165,6 +167,7 @@ pub struct TexturePrefs {
 /// it explicitly (rather than holding a reference into `Palette`)
 /// keeps this function callable from a Bevy system that already
 /// holds `&Palette` borrowed elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn derive_texture_prompt(
     model_description: &str,
     slot: &PaletteSlotMeta,
@@ -213,6 +216,7 @@ pub fn derive_texture_prompt(
     "colored block".to_string()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn combine_with_model(model_desc: &str, hint: &str) -> String {
     match (model_desc.is_empty(), hint.is_empty()) {
         (true, true) => String::new(),
@@ -228,6 +232,7 @@ fn combine_with_model(model_desc: &str, hint: &str) -> String {
 /// LLM-flavoured `texgen-cpu smart` lane has something natural to
 /// parse, while still being useful as a literal token in
 /// `texgen-fal` flows.
+#[cfg(not(target_arch = "wasm32"))]
 fn rgb_color_phrase(c: Color) -> String {
     let s = c.to_srgba();
     let r = (s.red.clamp(0.0, 1.0) * 255.0).round() as u8;

@@ -11,7 +11,11 @@
 //!
 //! ## Module map
 //!
+//! - [`color`]   — zero-dependency sRGB / linear color type (bridges to Bevy under `gui`).
+//! - [`dsl`]     — declarative AI-first `Maq-Script` modeling language & transactional evaluator.
 //! - [`grid`]    — 2D canvas data model + fixed palette.
+//! - [`lint`]    — deterministic Layer A mesh/grid quality gate & compact observation.
+//! - [`mcp`]     — zero-dependency stdio JSON-RPC 2.0 MCP server (4 tools, `Arc` CoW snapshots).
 //! - [`mesher`]  — implicit 3D voxel grid → triangle-list builder.
 //! - [`project`] — `.maq` project file format, serde, load/save.
 //! - [`export`]  — glTF 2.0 / GLB writer + inverted-hull outline
@@ -34,12 +38,22 @@
 //!   `MAQUETTE_HFROG_BASE_URL`). Introduced alongside the v0.10 D
 //!   AI texture pipeline.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod block_meta;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bridge;
+pub mod color;
+pub mod dsl;
 pub mod export;
 pub mod grid;
+pub mod lint;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp;
 pub mod mesher;
 pub mod palette_io;
+pub mod polish;
 pub mod project;
 pub mod render;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod texgen;
 pub mod texture_meta;

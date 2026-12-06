@@ -1,10 +1,10 @@
 # maquette
 
 - 用途: 积木式 low-poly 3D 资产建模工具，提供桌面 GUI（`maquette`）与无头 CLI（`maquette-cli`），共用无窗口核心库
-- 版本: 0.1.1
+- 版本: 0.9.0
 - 语言: Rust (edition 2024)
-- 二进制: `maquette`（需 `gui` feature，默认开启）、`maquette-cli`（不依赖 GUI crate）
-- features: `default = ["gui"]`、`gui`（启用 `bevy_egui`、`bevy_panorbit_camera`、`bevy_infinite_grid`、`bevy_mod_outline`、`rfd`）
+- 二进制: `maquette`（需 `gui` feature，默认开启）、`maquette-cli`（零 Bevy 与 GUI 依赖）
+- features: `default = ["gui"]`、`gui`（启用 `bevy`、`bevy_egui`、`bevy_panorbit_camera`、`bevy_infinite_grid`、`bevy_mod_outline`、`rfd`）
 - 引擎与界面: bevy 0.18、bevy_egui 0.39、bevy_panorbit_camera 0.34、bevy_infinite_grid 0.18、bevy_mod_outline 0.12
 
 ## 构建与测试
@@ -18,7 +18,13 @@
 - `export <input.maq> -o <out.glb|gltf> [--format glb|gltf] [--no-outline] [--outline-width 2.5] [--outline-color #000000]`
 - `info <input.maq>`
 - `validate <input.maq>`
-- `render <input.maq> -o <out.png> [--width 512] [--height 512] [--background #181a1e] [--ambient 0.35]`
+- `lint <input.maq> [--strict] [--compact] [--max-triangles 4096] [--max-materials 16] [--max-aspect-ratio 12.0]`
+- `eval [script.mqs|-] [--strict] [--maq <out.maq>] [-o <out.glb|gltf>] [--render <out.png>] [--view quad|iso|...] [--render-size 512]`
+- `spec`
+- `mcp`（stdio JSON-RPC 2.0 MCP 服务；4 工具：`eval`、`inspect`、`tx`、`export`）
+- `polish <in.glb> -o <out.glb> [--height <m>] [--rot-x <deg>] [--no-ground] [--no-outline] [--outline-width 2.0] [--keep-pbr] [--max-tex <px>] [--posterize <steps>] [--collision] [--render <out.png>]`
+- `bridge [script|-] -o <out.glb> [--engine auto|maquette|forma] [--forma-bin <path>] [--height <m>] [--collision] [--render <out.png>]`
+- `render <input.maq> -o <out.png> [--width 512] [--height 512] [--background #181a1e] [--ambient 0.35] [--view iso|quad|front|back|right|left|top] [--outline]`
 - `palette export <input.maq> -o <colors.json>`
 - `palette import <input.maq> --from <colors.json> -o <out.maq>`
 - `texture gen --prompt <text> -o <out.png> [--provider mock|rustyme] [--seed 0] [--width 128] [--height 128] [--no-cache]`
@@ -30,7 +36,7 @@
 
 ## 模块结构
 
-- 核心库（`src/lib.rs`，无窗口依赖）: `grid`、`mesher`、`project`、`export`、`render`、`palette_io`、`texture_meta`、`texgen`、`block_meta`
+- 核心库（`src/lib.rs`，零 Bevy 无窗口依赖）: `bridge`、`color`、`dsl`、`grid`、`lint`、`mcp`、`mesher`、`palette_io`、`polish`、`project`、`export`、`render`、`texture_meta`、`texgen`、`block_meta`
 - CLI 入口: `src/bin/maquette_cli.rs`
 - GUI 入口（`src/main.rs`）: `ui`、`camera`、`scene`、`block_library`、`block_composer`、`preview_mesh`、`multiview`、`export_dialog`、`slot_texgen`、`texture_registry`、`toon`、`history`、`autosave`、`session`、`float_window`、`notify`、`cloud_status`、`fonts`
 

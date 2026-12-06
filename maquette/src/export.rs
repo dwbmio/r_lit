@@ -42,17 +42,24 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+#[cfg(feature = "gui")]
 use std::time::Instant;
 
-use bevy::prelude::*;
+#[cfg(feature = "gui")]
+use bevy::prelude::{App, Message, MessageReader, MessageWriter, Plugin, Res, ResMut, Resource, Update, IntoScheduleConfigs};
+#[cfg(feature = "gui")]
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
+#[cfg(feature = "gui")]
 use bevy::window::RequestRedraw;
 use serde::Serialize;
 
+use crate::color::Color;
 use crate::grid::{Grid, Palette, CELL_SIZE};
 use crate::mesher::{build_color_buckets, MeshBuilder};
 
 /// Sent by the UI when the user confirms the Export dialog.
+#[cfg(feature = "gui")]
 #[derive(Message, Clone)]
 pub struct ExportRequest(pub ExportOptions);
 
@@ -119,8 +126,10 @@ pub enum ExportError {
     Json(#[from] serde_json::Error),
 }
 
+#[cfg(feature = "gui")]
 pub struct ExportPlugin;
 
+#[cfg(feature = "gui")]
 impl Plugin for ExportPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<ExportRequest>()
@@ -143,6 +152,7 @@ impl Plugin for ExportPlugin {
 /// into user-visible toasts. The CLI never observes this message
 /// (it calls `export::write` directly and handles the `Result`), so
 /// it stays behind the Headless Invariant.
+#[cfg(feature = "gui")]
 #[derive(Message, Clone, Debug)]
 pub enum ExportOutcome {
     Success { path: std::path::PathBuf },
@@ -158,11 +168,13 @@ pub enum ExportOutcome {
 /// exports would need request queueing and more modal UX to present
 /// clearly, and there's no realistic user flow that benefits from
 /// firing two in parallel.
+#[cfg(feature = "gui")]
 #[derive(Resource, Default)]
 pub struct ExportInProgress {
     job: Option<ExportJob>,
 }
 
+#[cfg(feature = "gui")]
 impl ExportInProgress {
     /// Is an export currently running? Exposed for `ui.rs` so the
     /// menu can show "Export… (in progress)" and the progress modal
@@ -188,6 +200,7 @@ impl ExportInProgress {
     }
 }
 
+#[cfg(feature = "gui")]
 struct ExportJob {
     task: Task<Result<(), ExportError>>,
     path: PathBuf,
@@ -201,6 +214,7 @@ struct ExportJob {
 /// We reject a new request while one is already running; a concurrent
 /// export isn't useful and the UI already disables the menu item, so
 /// this is just a last-line guard.
+#[cfg(feature = "gui")]
 fn spawn_export_task(
     mut events: MessageReader<ExportRequest>,
     grid: Res<Grid>,
@@ -269,6 +283,7 @@ fn spawn_export_task(
 /// Check whether the spawned export task has finished. Non-blocking:
 /// `future::poll_once` returns immediately whether the task is ready
 /// or not, so this runs every frame without hitching the main loop.
+#[cfg(feature = "gui")]
 fn poll_export_task(
     mut in_progress: ResMut<ExportInProgress>,
     mut outcomes: MessageWriter<ExportOutcome>,
@@ -316,6 +331,7 @@ fn poll_export_task(
 /// The cost is "one extra frame per ms until the export finishes",
 /// which matches what `request_redraw_while_animating` already does
 /// for camera interpolation — i.e. it's well-worn territory.
+#[cfg(feature = "gui")]
 fn pump_export_redraws(
     in_progress: Res<ExportInProgress>,
     mut redraw: MessageWriter<RequestRedraw>,
@@ -368,6 +384,59 @@ pub fn write(grid: &Grid, palette: &Palette, opts: &ExportOptions) -> Result<(),
         ExportFormat::Glb => write_glb(&opts.path, &doc, &blob),
         ExportFormat::Gltf => write_gltf_pair(&opts.path, &doc, &blob, buffer_uri.as_deref()),
     }
+}
+
+/// Pure in-memory GLB encoder (zero filesystem I/O — used by WASM and embedders).
+pub fn encode_glb_bytes(
+    grid: &Grid,
+    palette: &Palette,
+    outline_cfg: &OutlineConfig,
+) -> Result<Vec<u8>, ExportError> {
+    let mut buckets = build_color_buckets(grid);
+    if buckets.is_empty() {
+        return Err(ExportError::Empty);
+    }
+    let ox = -(grid.w as f32) * CELL_SIZE * 0.5;
+    let oz = -(grid.h as f32) * CELL_SIZE * 0.5;
+    for (_, b) in &mut buckets {
+        b.translate(ox, 0.0, oz);
+    }
+    let bounds = compute_bounds(&buckets);
+    let bounds_diag = bounds.diagonal();
+    let outline = if outline_cfg.enabled && outline_cfg.width_pct > 0.0 && bounds_diag > 0.0 {
+        let extrude = outline_cfg.width_pct * 0.01 * bounds_diag;
+        Some(build_outline_hull(&buckets, extrude))
+    } else {
+        None
+    };
+
+    let (doc, mut blob, _) = build_gltf(
+        &buckets,
+        outline.as_ref(),
+        palette,
+        outline_cfg,
+        ExportFormat::Glb,
+        Path::new("model.glb"),
+    );
+    let mut json_bytes = serde_json::to_vec(&doc)?;
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(0x20);
+    }
+    while !blob.len().is_multiple_of(4) {
+        blob.push(0x00);
+    }
+    let total_len = (12 + 8 + json_bytes.len() + 8 + blob.len()) as u32;
+    let mut out = Vec::with_capacity(total_len as usize);
+    out.extend_from_slice(&0x46546C67u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&total_len.to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+    out.extend_from_slice(&blob);
+    Ok(out)
 }
 
 // =====================================================================
@@ -469,7 +538,42 @@ struct GltfDoc {
     buffer_views: Vec<GltfBufferView>,
     buffers: Vec<GltfBuffer>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    images: Vec<GltfImage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    textures: Vec<GltfTexture>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    samplers: Vec<GltfSampler>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     extensions_used: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfImage {
+    buffer_view: u32,
+    mime_type: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfTexture {
+    sampler: u32,
+    source: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfSampler {
+    mag_filter: u32,
+    min_filter: u32,
+    wrap_s: u32,
+    wrap_t: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfTexInfo {
+    index: u32,
 }
 
 #[derive(Serialize)]
@@ -513,6 +617,8 @@ struct GltfPrimitiveAttrs {
     position: u32,
     #[serde(rename = "NORMAL")]
     normal: u32,
+    #[serde(rename = "TEXCOORD_0", skip_serializing_if = "Option::is_none")]
+    texcoord_0: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -530,6 +636,8 @@ struct GltfMaterial {
 #[serde(rename_all = "camelCase")]
 struct GltfPbr {
     base_color_factor: [f32; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_color_texture: Option<GltfTexInfo>,
     metallic_factor: f32,
     roughness_factor: f32,
 }
@@ -593,27 +701,74 @@ fn build_gltf(
     let mut accessors = Vec::new();
     let mut buffer_views = Vec::new();
     let mut materials = Vec::new();
+    let mut images = Vec::new();
+    let mut textures = Vec::new();
+    let mut samplers = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    let tex_cache_dir = crate::texgen::default_cache_dir();
+    #[cfg(target_arch = "wasm32")]
+    let tex_cache_dir: Option<PathBuf> = None;
 
     // --- Body primitives: one per color bucket ---
     let mut body_primitives = Vec::with_capacity(buckets.len());
     for (ci, b) in buckets {
         let pos_a = push_positions(&mut blob, &mut accessors, &mut buffer_views, &b.positions);
         let nor_a = push_normals(&mut blob, &mut accessors, &mut buffer_views, &b.normals);
+        let uv_a = if b.uvs.len() == b.positions.len() {
+            Some(push_uvs(&mut blob, &mut accessors, &mut buffer_views, &b.uvs))
+        } else {
+            None
+        };
         let idx_a = push_indices(&mut blob, &mut accessors, &mut buffer_views, &b.indices);
-        // v0.6: palette is sparse. A filled cell should never
-        // reference a deleted slot (the delete paths remap/erase
-        // first), but we still degrade gracefully to white if it
-        // somehow does — better than panicking during export.
+
+        // If this palette slot has a bound texture whose PNG exists in the
+        // local texgen cache, embed it directly into the glTF/GLB buffer.
+        let mut tex_info = None;
+        if let Some(dir) = &tex_cache_dir
+            && let Some(handle) = palette.meta(*ci).and_then(|m| m.texture.as_ref())
+            && !handle.cache_key.is_empty()
+            && let Ok(png_bytes) = std::fs::read(dir.join(format!("{}.png", handle.cache_key)))
+            && !png_bytes.is_empty()
+        {
+            if samplers.is_empty() {
+                samplers.push(GltfSampler {
+                    mag_filter: 9728, // NEAREST (crisp stylized pixel/low-poly look)
+                    min_filter: 9728,
+                    wrap_s: 10497,    // REPEAT
+                    wrap_t: 10497,
+                });
+            }
+            let bv_idx = push_image_bytes(&mut blob, &mut buffer_views, &png_bytes);
+            let img_idx = images.len() as u32;
+            images.push(GltfImage {
+                buffer_view: bv_idx,
+                mime_type: "image/png",
+            });
+            let tex_idx = textures.len() as u32;
+            textures.push(GltfTexture {
+                sampler: 0,
+                source: img_idx,
+            });
+            tex_info = Some(GltfTexInfo { index: tex_idx });
+        }
+
         let color = palette.get(*ci).unwrap_or(Color::WHITE);
+        let base_color = if tex_info.is_some() {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            srgba_array(color)
+        };
         materials.push(unlit_material(
             Some(format!("Color{ci}")),
-            srgba_array(color),
+            base_color,
+            tex_info,
             false,
         ));
         body_primitives.push(GltfPrimitive {
             attributes: GltfPrimitiveAttrs {
                 position: pos_a,
                 normal: nor_a,
+                texcoord_0: uv_a,
             },
             indices: idx_a,
             material: (materials.len() - 1) as u32,
@@ -645,6 +800,7 @@ fn build_gltf(
         materials.push(unlit_material(
             Some("Outline".into()),
             srgba_array(outline_cfg.color),
+            None,
             false,
         ));
         meshes.push(GltfMesh {
@@ -653,6 +809,7 @@ fn build_gltf(
                 attributes: GltfPrimitiveAttrs {
                     position: pos_a,
                     normal: nor_a,
+                    texcoord_0: None,
                 },
                 indices: idx_a,
                 material: (materials.len() - 1) as u32,
@@ -695,6 +852,9 @@ fn build_gltf(
             uri: buffer_uri,
             byte_length: blob.len() as u32,
         }],
+        images,
+        textures,
+        samplers,
         extensions_used: vec!["KHR_materials_unlit".into()],
     };
 
@@ -704,6 +864,7 @@ fn build_gltf(
 fn unlit_material(
     name: Option<String>,
     base_color: [f32; 4],
+    base_color_texture: Option<GltfTexInfo>,
     double_sided: bool,
 ) -> GltfMaterial {
     let mut extensions = BTreeMap::new();
@@ -715,6 +876,7 @@ fn unlit_material(
         name,
         pbr_metallic_roughness: GltfPbr {
             base_color_factor: base_color,
+            base_color_texture,
             metallic_factor: 0.0,
             // Roughness=1 so engines that ignore the unlit extension
             // fall back to matte, not mirror.
@@ -807,6 +969,55 @@ fn push_normals(
         max: None,
     });
     (accessors.len() - 1) as u32
+}
+
+fn push_uvs(
+    blob: &mut Vec<u8>,
+    accessors: &mut Vec<GltfAccessor>,
+    buffer_views: &mut Vec<GltfBufferView>,
+    uvs: &[[f32; 2]],
+) -> u32 {
+    align4(blob);
+    let byte_offset = blob.len() as u32;
+    for uv in uvs {
+        blob.extend_from_slice(&uv[0].to_le_bytes());
+        blob.extend_from_slice(&uv[1].to_le_bytes());
+    }
+    let byte_length = blob.len() as u32 - byte_offset;
+
+    buffer_views.push(GltfBufferView {
+        buffer: 0,
+        byte_offset,
+        byte_length,
+        target: Some(TARGET_ARRAY_BUFFER),
+    });
+    accessors.push(GltfAccessor {
+        buffer_view: (buffer_views.len() - 1) as u32,
+        component_type: COMP_FLOAT,
+        count: uvs.len() as u32,
+        ty: "VEC2",
+        min: None,
+        max: None,
+    });
+    (accessors.len() - 1) as u32
+}
+
+fn push_image_bytes(
+    blob: &mut Vec<u8>,
+    buffer_views: &mut Vec<GltfBufferView>,
+    bytes: &[u8],
+) -> u32 {
+    align4(blob);
+    let byte_offset = blob.len() as u32;
+    blob.extend_from_slice(bytes);
+    let byte_length = bytes.len() as u32;
+    buffer_views.push(GltfBufferView {
+        buffer: 0,
+        byte_offset,
+        byte_length,
+        target: None,
+    });
+    (buffer_views.len() - 1) as u32
 }
 
 fn push_indices(

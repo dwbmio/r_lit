@@ -1,6 +1,6 @@
 [package]
 name = "maquette"
-version = "0.1.1"
+version = "0.9.0"
 edition = "2024"
 description = "Kit-based low-poly asset forge — stack blocks, export 3D models and 2D sprites"
 license = "MIT"
@@ -29,9 +29,11 @@ path = "src/bin/maquette_cli.rs"
 # Default on: casual `cargo build` / `cargo run` behaves exactly like
 # before — both binaries, full GUI stack.
 default = ["gui"]
-# The `gui` feature pulls in every crate the GUI binary needs. The
-# lib and the CLI binary both build without it.
+# The `gui` feature pulls in Bevy and every crate the GUI binary needs.
+# The lib and the CLI binary both build with `--no-default-features`
+# with zero transitive dependency on Bevy.
 gui = [
+    "dep:bevy",
     "dep:bevy_egui",
     "dep:bevy_panorbit_camera",
     "dep:bevy_infinite_grid",
@@ -40,56 +42,30 @@ gui = [
 ]
 
 [dependencies]
-# Core engine + ECS. Used by the lib (`Grid` derives `Resource`,
-# `ExportRequest` derives `Message`, palette colors are
-# `bevy::prelude::Color`) and by both binaries. Kept on full default
-# features for now — trimming Bevy's own feature set to just
-# `bevy_ecs` + `bevy_color` for the CLI is a bigger refactor and
-# slotted into v0.8.
-bevy = "0.18"
-
-# GUI-only crates. Optional + gated behind the `gui` feature so a CLI
-# build (`cargo build --no-default-features --bin maquette-cli`) does
-# not compile them. The lib must not reference these; the GUI binary
-# is the only consumer.
+# GUI-only engine + UI crates. Optional + gated behind the `gui`
+# feature so a CLI build (`cargo build --no-default-features --bin maquette-cli`)
+# skips Bevy entirely — orders-of-magnitude smaller binary and faster builds.
+bevy = { version = "0.18", optional = true }
 bevy_egui = { version = "0.39", optional = true }
 bevy_panorbit_camera = { version = "0.34", optional = true }
 bevy_infinite_grid = { version = "0.18", optional = true }
 bevy_mod_outline = { version = "0.12", optional = true }
 rfd = { version = "0.17", optional = true }
 
-# Shared utilities.
+# Shared pure-Rust utilities (also compile cleanly on `wasm32-unknown-unknown`).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 log = "0.4"
+png = "0.18"
+gltf = { version = "1", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
 
-# CLI frontend.
+# Native-only CLI, cache hashing, and remote texture/block-meta clients.
+# Excluded on `wasm32` so opt-in `maquette-wasm` stays tiny and zero-import.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap = { version = "4", features = ["derive"] }
 rlit_cli = { path = "../crates/rlit_cli" }
-
-# Pure-CPU rasterizer output. `png` is the de-facto Rust PNG codec
-# (used by `image`, `plotters`, etc). Small surface area — we only
-# call the encoder and a decoder in tests.
-png = "0.18"
-
-# Stable hash for texture cache keys (prompt + seed + model → disk
-# file name). `DefaultHasher` is tempting but explicitly "not stable
-# across compiler versions" per the std docs, which would silently
-# invalidate on-disk caches every Rust upgrade. `sha2` is pure Rust,
-# zero runtime deps, and already in the ecosystem's hot set.
 sha2 = "0.10"
-
-# Texture-generation Rustyme (sonargrid) producer.
-# * redis: sync LPUSH the TaskEnvelope, BRPOP the result list.
-#   We use sync on purpose — the provider trait is sync and the GUI
-#   offloads to `AsyncComputeTaskPool::spawn(async move { ... })`,
-#   so dragging in tokio for Redis calls wins nothing.
-# * base64: result payload carries PNG bytes as base64 so one Redis
-#   message can convey the whole image (~50 KB PNG → 67 KB base64,
-#   well under Redis's 512 MB value cap).
-# * uuid: TaskEnvelope.id is a UUID v4 string per Rustyme protocol.
-# * ureq: admin revoke/purge HTTP. ureq is sync, tiny, rustls-based.
 redis = "0.27"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }

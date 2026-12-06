@@ -2,11 +2,11 @@
 
 > 积木式低模资产生成器 —— 堆方块、上材质，导出 3D 模型与 2D 等距渲染图。
 
-**Maquette**（v0.1.1）是一个面向独立游戏开发者的轻量级 Rust 建模工具，由**无窗口核心库**（`maquette`）、**无头命令行工具**（`maquette-cli`）和 **Bevy + egui 桌面客户端**（`maquette`）组成，无需启动 Blender 即可快速拼装 low-poly 道具与资产。
+**Maquette**（v0.9.0）是一个面向独立游戏开发者的轻量级 Rust 建模工具，由**零 Bevy 无窗口核心库**（`maquette`）、**无头命令行工具**（`maquette-cli`）、**可选零导入 WASM 内核**（`maquette/wasm`）和 **Bevy + egui 桌面客户端**（`maquette`）组成，无需启动 Blender 即可快速拼装 low-poly 道具与资产。
 
 ## 核心特性
 
-- **GUI / 无头 CLI 双模架构**：`maquette-cli` 可通过 `--no-default-features --bin maquette-cli` 编译（完全不带 `bevy_egui` / `wgpu` 窗口依赖），适合 CI 缩略图生成与批处理导出。
+- **GUI / 无头 CLI 双模架构（CLI 零 Bevy）**：`maquette-cli` 可通过 `--no-default-features --bin maquette-cli` 编译（**彻底剥离 `bevy` / `bevy_egui` / `wgpu` 依赖**），体积极小、秒级编译，适合 CI 缩略图生成与批处理导出。
 - **积木建模与组合器**：网格编辑器与多块组合器（`block_composer`），内置 12 种基础块并支持从 `hfrog` 同步块元数据（`block_meta`），支持撤销/重做（`history`）与 `.maq` 工程存档/自动保存。
 - **glTF 2.0 / GLB 导出**：支持导出 `.glb` / `.gltf`，内置反面法线描边烘焙（`--outline-width`、`--outline-color`、`--no-outline`），GUI 与 CLI 共用同一套导出引擎。
 - **纯 CPU 等距光栅渲染**：`maquette-cli render` 无需 GPU 或桌面会话即可直接把 `.maq` 工程渲染成 PNG 预览图。
@@ -17,7 +17,7 @@
 
 | 组成 | Crate | 版本 |
 |---|---|---|
-| 核心 / ECS / 3D | `bevy` | 0.18 |
+| 核心 / ECS / 3D（`gui` feature） | `bevy` | 0.18 |
 | UI 面板（`gui` feature） | `bevy_egui` | 0.39 |
 | 轨道相机（`gui` feature） | `bevy_panorbit_camera` | 0.34 |
 | 无限地面网格（`gui` feature） | `bevy_infinite_grid` | 0.18 |
@@ -54,17 +54,28 @@ just build maquette release
 ## 命令行用法（`maquette-cli`）
 
 ```bash
+# 面向 AI Agent 的单回合声明式建模（Maq-Script -> 严格质检 -> .maq + .glb + 4 视图 PNG）
+maquette-cli spec
+maquette-cli eval --strict --maq cottage.maq --out cottage.glb --render cottage.png <<'EOF'
+canvas 12 12
+pal wall=#e8dcc8 roof=#b84a39 grass=#4d8c4a
+fill 0 0 12 12 h=1 c=grass
+wall 2 2 8 8 h=4 c=wall
+box 3 3 6 6 h=6 c=roof
+EOF
+
 # 导出 .maq 工程为 GLB / glTF（支持反面法线描边）
 maquette-cli export scene.maq -o scene.glb
 maquette-cli export scene.maq -o scene.gltf --no-outline
 
-# 查看工程摘要与结构校验（遵循 rlit_cli 契约：支持全局 `--json` 与 `__schema`）
+# 查看工程摘要、结构校验与 Layer A 几何质检（遵循 rlit_cli 契约：支持 `--json` 与 `__schema`）
 maquette-cli info scene.maq --json
 maquette-cli validate scene.maq
+maquette-cli lint scene.maq --strict --json
 maquette-cli __schema
 
-# 纯 CPU 渲染等距视角 PNG 预览图
-maquette-cli render scene.maq -o preview.png --width 512 --height 512 --background '#181a1e'
+# 纯 CPU 渲染等距或 4 视图工作室 PNG 预览图（可选 `--outline` 轮廓线）
+maquette-cli render scene.maq -o preview.png --view quad --outline --width 512 --height 512
 
 # 调色板导入 / 导出
 maquette-cli palette export scene.maq -o colors.json
@@ -89,6 +100,7 @@ src/
 ├── bin/
 │   └── maquette_cli.rs # 无头命令行入口（`maquette-cli`）
 ├── main.rs             # Bevy + egui 桌面 GUI 入口（`maquette`）
+├── color.rs            # 纯 Rust sRGB/线性色彩类型（`gui` 下桥接 Bevy Color）
 ├── grid.rs             # 2D/体素网格模型与调色板
 ├── mesher.rs           # 体素网格转三角网格
 ├── project.rs          # `.maq` 工程文件读写与序列化

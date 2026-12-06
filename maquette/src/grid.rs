@@ -5,9 +5,9 @@
 //! is flipped; the [`crate::mesher`] module consumes the dirty flag and
 //! produces the 3D preview mesh.
 
-use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::color::Color;
 use crate::texture_meta::{PaletteSlotMeta, TextureHandle};
 
 pub const DEFAULT_GRID_W: usize = 16;
@@ -20,30 +20,23 @@ pub const MAX_GRID: usize = 128;
 /// One grid cell = one world unit.
 pub const CELL_SIZE: f32 = 1.0;
 
-/// Maximum column height a single cell may hold.
-/// This cap is a **product decision, not a technical one** — see
-/// `docs/COST_AWARENESS.md` §Post-v1.0 Possible Product Line Split.
-/// Do NOT raise this past 8 before v1.0; if users keep hitting it, the
-/// correct response is to discuss a Maquette Figure fork, not a cap bump.
+/// Maximum 2D GUI base-column height.
 pub const MAX_HEIGHT: u8 = 8;
+/// Maximum 3D span ceiling height (`y1 <= MAX_SPAN_HEIGHT`) unlocked in v0.5.0.
+pub const MAX_SPAN_HEIGHT: u8 = 64;
 pub const MIN_HEIGHT: u8 = 1;
 
-/// Per-cell block shape. v0.9 introduces `Sphere` as a placeholder
-/// alternate shape for the right-click "cycle shape" gesture; more
-/// shapes (cone, cylinder, slab, etc.) will land post-v1.0. The
-/// default — and the only shape the exporter currently emits — is
-/// `Cube`.
-///
-/// Serde layout: `#[serde(rename_all = "snake_case")]` so the on-disk
-/// form is human-readable. Missing field in older .maq files falls
-/// back to `Cube` via the custom `#[serde(default)]` on `Cell::shape`
-/// — existing projects load unchanged.
+/// Per-cell / per-span low-poly block primitive (`v0.5.0` ships all 5
+/// end-to-end across mesher, glTF export, CPU rasterizer, lint, and DSL).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ShapeKind {
     #[default]
     Cube,
     Sphere,
+    Cylinder,
+    Cone,
+    Wedge,
 }
 
 impl ShapeKind {
@@ -52,7 +45,10 @@ impl ShapeKind {
     pub fn next(self) -> Self {
         match self {
             ShapeKind::Cube => ShapeKind::Sphere,
-            ShapeKind::Sphere => ShapeKind::Cube,
+            ShapeKind::Sphere => ShapeKind::Cylinder,
+            ShapeKind::Cylinder => ShapeKind::Cone,
+            ShapeKind::Cone => ShapeKind::Wedge,
+            ShapeKind::Wedge => ShapeKind::Cube,
         }
     }
 
@@ -60,8 +56,30 @@ impl ShapeKind {
         match self {
             ShapeKind::Cube => "Cube",
             ShapeKind::Sphere => "Sphere",
+            ShapeKind::Cylinder => "Cylinder",
+            ShapeKind::Cone => "Cone",
+            ShapeKind::Wedge => "Wedge",
         }
     }
+}
+
+/// Sparse 3D vertical interval `[y0, y1)` stored on [`Grid::spans`] (v0.5.0).
+///
+/// Unlocks overhangs, arches, tree canopies, bridges, heights up to
+/// [`MAX_SPAN_HEIGHT`], and oriented primitives (`Wedge` with `rot` in `0..4`)
+/// while preserving 100% backward compatibility with v1–v4 2D `.maq` files.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VoxelSpan {
+    pub x: usize,
+    pub z: usize,
+    pub y0: u8,
+    pub y1: u8,
+    pub color_idx: u8,
+    #[serde(default)]
+    pub shape: ShapeKind,
+    /// 90-degree Y-axis rotation steps (`0..4`) for directional shapes like `Wedge`.
+    #[serde(default)]
+    pub rot: u8,
 }
 
 /// A single cell of the 2D painting canvas.
@@ -82,11 +100,15 @@ pub struct Cell {
     pub shape: ShapeKind,
 }
 
-#[derive(Resource, Serialize, Deserialize, Clone)]
+#[cfg_attr(feature = "gui", derive(bevy::prelude::Resource))]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Grid {
     pub w: usize,
     pub h: usize,
     pub cells: Vec<Cell>,
+    /// Sparse 3D vertical spans (v0.5.0). Empty on v1–v4 projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<VoxelSpan>,
     /// Set by any mutation; cleared after the rebuild system has consumed it.
     #[serde(skip)]
     pub dirty: bool,
@@ -98,6 +120,7 @@ impl Default for Grid {
             w: DEFAULT_GRID_W,
             h: DEFAULT_GRID_H,
             cells: vec![Cell::default(); DEFAULT_GRID_W * DEFAULT_GRID_H],
+            spans: Vec::new(),
             dirty: true, // force initial build
         }
     }
@@ -114,6 +137,7 @@ impl Grid {
             w,
             h,
             cells: vec![Cell::default(); w * h],
+            spans: Vec::new(),
             dirty: true,
         }
     }
@@ -202,11 +226,89 @@ impl Grid {
     }
 
     pub fn erase(&mut self, x: usize, y: usize) -> Option<(Cell, Cell)> {
+        self.spans.retain(|s| s.x != x || s.z != y);
         self.set_if_changed(x, y, Cell::default())
     }
 
+    /// Add a sparse 3D span `[y0, y1)` at `(x, z)`. Out-of-bounds coordinates
+    /// or empty intervals are ignored.
+    pub fn add_span(&mut self, span: VoxelSpan) {
+        if !self.in_bounds(span.x, span.z) {
+            return;
+        }
+        let y0 = span.y0.min(MAX_SPAN_HEIGHT.saturating_sub(1));
+        let y1 = span.y1.clamp(y0.saturating_add(1), MAX_SPAN_HEIGHT);
+        if y1 <= y0 {
+            return;
+        }
+        self.spans.push(VoxelSpan {
+            y0,
+            y1,
+            rot: span.rot & 3,
+            ..span
+        });
+        self.dirty = true;
+    }
+
+    /// Carve a 3D vertical interval `[cy0, cy1)` out of cell `(x, z)` and any
+    /// overlapping spans (turning solid columns into arches/doorways/windows).
+    pub fn carve_interval(&mut self, x: usize, z: usize, cy0: u8, cy1: u8) {
+        if !self.in_bounds(x, z) || cy1 <= cy0 {
+            return;
+        }
+        // Promote base cell column into spans if the cut hits it.
+        if let Some(cell) = self.get(x, z).copied()
+            && let Some(ci) = cell.color_idx
+        {
+            let h = if cell.height == 0 { 1 } else { cell.height };
+            if cy0 < h {
+                self.cells[z * self.w + x] = Cell::default();
+                if cy0 > 0 {
+                    self.spans.push(VoxelSpan {
+                        x,
+                        z,
+                        y0: 0,
+                        y1: cy0,
+                        color_idx: ci,
+                        shape: cell.shape,
+                        rot: 0,
+                    });
+                }
+                if cy1 < h {
+                    self.spans.push(VoxelSpan {
+                        x,
+                        z,
+                        y0: cy1,
+                        y1: h,
+                        color_idx: ci,
+                        shape: cell.shape,
+                        rot: 0,
+                    });
+                }
+                self.dirty = true;
+            }
+        }
+
+        // Split or drop any overlapping spans at `(x, z)`.
+        let mut next = Vec::with_capacity(self.spans.len());
+        for s in self.spans.drain(..) {
+            if s.x != x || s.z != z || cy1 <= s.y0 || cy0 >= s.y1 {
+                next.push(s);
+                continue;
+            }
+            self.dirty = true;
+            if cy0 > s.y0 {
+                next.push(VoxelSpan { y1: cy0, ..s });
+            }
+            if cy1 < s.y1 {
+                next.push(VoxelSpan { y0: cy1, ..s });
+            }
+        }
+        self.spans = next;
+    }
+
     pub fn painted_count(&self) -> usize {
-        self.cells.iter().filter(|c| c.color_idx.is_some()).count()
+        self.cells.iter().filter(|c| c.color_idx.is_some()).count() + self.spans.len()
     }
 }
 
@@ -226,7 +328,8 @@ pub const MAX_PALETTE_SLOTS: usize = 256;
 /// Slots may be reused: [`Palette::add`] fills the first vacant slot
 /// before appending to the end, so long-running editing sessions
 /// don't grow the palette unbounded.
-#[derive(Resource, Debug, Clone)]
+#[cfg_attr(feature = "gui", derive(bevy::prelude::Resource))]
+#[derive(Debug, Clone)]
 pub struct Palette {
     /// Slot vector. `None` means "this index has been deleted and
     /// is available for reuse"; `Some(color)` is a live color.
@@ -548,10 +651,12 @@ impl Palette {
     }
 }
 
+#[cfg(feature = "gui")]
 pub struct GridPlugin;
 
-impl Plugin for GridPlugin {
-    fn build(&self, app: &mut App) {
+#[cfg(feature = "gui")]
+impl bevy::prelude::Plugin for GridPlugin {
+    fn build(&self, app: &mut bevy::prelude::App) {
         app.init_resource::<Grid>().init_resource::<Palette>();
     }
 }

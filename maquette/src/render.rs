@@ -1,68 +1,86 @@
 //! Pure-CPU triangle rasterizer for headless preview PNGs.
 //!
 //! Used by `maquette-cli render` and available as a library function
-//! for anyone (CI, a docs generator, a thumbnail pipeline) who needs a
-//! picture of a `.maq` project without booting Bevy or a GPU.
+//! for anyone (CI, AI agents, docs generators, thumbnail pipelines) who
+//! needs single-view or 4-view studio pictures of a `.maq` project
+//! without booting Bevy or a GPU.
 //!
 //! Design constraints:
 //!
-//! * **No GPU**. We do software scanline rasterization. This keeps the
-//!   CLI runnable on headless CI nodes where `wgpu` can't find an
-//!   adapter.
-//! * **Deterministic**. Same input → same bytes (within IEEE-754
-//!   fuzz). We avoid HashMap iteration over geometry; the greedy
-//!   mesher already returns a deterministic order.
-//! * **Matches the export, not the preview**. We render the same
-//!   greedy mesh the exporter ships. The `ToonMaterial` cel shader
-//!   and `bevy_mod_outline` inverted-hull live only in the preview;
-//!   the CLI render reflects what game engines actually receive.
-//!
-//! ## What the picture shows
-//!
-//! Orthographic isometric projection: yaw = -45°, pitch =
-//! asin(1/√3) ≈ 35.264°. Model is centered and fit into the frame
-//! with a configurable margin. Each triangle is flat-shaded with a
-//! Lambert term against a fixed camera-space light direction plus an
-//! ambient floor so back-facing-toward-light surfaces stay readable.
-//!
-//! No outline is rasterized. Users who want a cartoonish silhouette
-//! can still see the result of the exported inverted-hull by loading
-//! the `.glb` into an engine; the CLI render is a shape sanity-check,
-//! not a marketing beauty shot.
+//! * **No GPU**. Software scanline rasterization so the CLI runs on any
+//!   headless CI node or agent sandbox.
+//! * **Deterministic**. Same input → byte-identical PNG output.
+//! * **Multi-view studio ready (`v0.3.0`)**. Supports `iso` (default),
+//!   `quad` (2×2 `ISO / FRONT / RIGHT / TOP` contact sheet with crisp
+//!   pixel labels), and orthographic `front`, `back`, `left`, `right`,
+//!   `top` views, plus an optional depth-silhouette `--outline` pass.
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-use bevy::prelude::Color;
-
+use crate::color::Color;
 use crate::grid::{Grid, Palette};
-use crate::mesher::build_color_buckets;
+use crate::mesher::{build_color_buckets, MeshBuilder};
 
-/// Default output dimensions. Matches "small icon, still legible" for
-/// CI golden images.
+/// Default output dimensions.
 pub const DEFAULT_SIZE: u32 = 512;
 
+/// Camera preset for [`RenderOptions`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RenderView {
+    /// Canonical 3/4 isometric view (yaw = -45°, pitch ≈ 35.264°).
+    #[default]
+    Iso,
+    /// 2×2 studio contact sheet: ISO (top-left), FRONT (top-right),
+    /// RIGHT (bottom-left), TOP (bottom-right).
+    Quad,
+    /// Looking from +Z toward origin (+X right, +Y up).
+    Front,
+    /// Looking from -Z toward origin (-X right, +Y up).
+    Back,
+    /// Looking from +X toward origin (-Z right, +Y up).
+    Right,
+    /// Looking from -X toward origin (+Z right, +Y up).
+    Left,
+    /// Looking from +Y downward (+X right, -Z up).
+    Top,
+}
+
+impl RenderView {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Iso => "ISO",
+            Self::Quad => "QUAD",
+            Self::Front => "FRONT",
+            Self::Back => "BACK",
+            Self::Right => "RIGHT",
+            Self::Left => "LEFT",
+            Self::Top => "TOP",
+        }
+    }
+}
+
 /// Knobs for [`render_to_rgba`] / [`write_png`]. Defaults reproduce
-/// the shipping `maquette-cli render` look.
+/// the shipping single-view `maquette-cli render` look.
 #[derive(Debug, Clone)]
 pub struct RenderOptions {
     pub width: u32,
     pub height: u32,
     /// sRGB background color. Applied wherever no triangle wins the
-    /// depth test. Transparent output is deliberately not supported —
-    /// game-engine preview thumbs tend to be opaque.
+    /// depth test.
     pub background: [u8; 3],
-    /// Fraction of the shorter screen axis left empty around the
-    /// model. `0.08` = 8% padding each side.
+    /// Fraction of the shorter tile axis left empty around the model.
     pub margin: f32,
     /// Base luminance applied even when the surface faces away from
-    /// the light. Keeps deep shadows from going pure black.
+    /// the light.
     pub ambient: f32,
-    /// Light direction **in camera space**, un-normalised. The
-    /// rasterizer normalises it before use. "Upper-right-front" is
-    /// the usual choice for iso voxel art.
+    /// Light direction **in camera space**, un-normalised.
     pub light_dir: [f32; 3],
+    /// Camera preset (`Iso`, `Quad`, or any orthographic cardinal view).
+    pub view: RenderView,
+    /// Optional 1-pixel silhouette & depth-discontinuity dark outline pass.
+    pub outline: bool,
 }
 
 impl Default for RenderOptions {
@@ -74,6 +92,8 @@ impl Default for RenderOptions {
             margin: 0.08,
             ambient: 0.35,
             light_dir: [0.3, 0.55, 0.78],
+            view: RenderView::Iso,
+            outline: false,
         }
     }
 }
@@ -89,10 +109,20 @@ pub enum RenderError {
 }
 
 /// Rasterize `grid` / `palette` into an RGBA8 byte buffer of length
-/// `opts.width * opts.height * 4`. Pixels are in top-left origin
-/// order; the PNG encoder consumes this layout directly.
+/// `opts.width * opts.height * 4`.
 pub fn render_to_rgba(
     grid: &Grid,
+    palette: &Palette,
+    opts: &RenderOptions,
+) -> Result<Vec<u8>, RenderError> {
+    let buckets = build_color_buckets(grid);
+    render_buckets_to_rgba(&buckets, palette, opts)
+}
+
+/// Rasterize pre-built `(color_idx, MeshBuilder)` buckets into an RGBA8
+/// buffer. Reusable by both `.maq` rendering and future `.glb` pipelines.
+pub fn render_buckets_to_rgba(
+    buckets: &[(u8, MeshBuilder)],
     palette: &Palette,
     opts: &RenderOptions,
 ) -> Result<Vec<u8>, RenderError> {
@@ -113,25 +143,134 @@ pub fn render_to_rgba(
     ];
     let mut fb = vec![bg; w * h];
 
-    let buckets = build_color_buckets(grid);
-    if buckets.is_empty() {
+    if opts.view == RenderView::Quad {
+        if w < 2 || h < 2 {
+            return Err(RenderError::InvalidSize {
+                w: opts.width,
+                h: opts.height,
+            });
+        }
+        let hw = w / 2;
+        let hh = h / 2;
+        let tiles = [
+            (RenderView::Iso, 0, 0, hw, hh),
+            (RenderView::Front, hw, 0, w - hw, hh),
+            (RenderView::Right, 0, hh, hw, h - hh),
+            (RenderView::Top, hw, hh, w - hw, h - hh),
+        ];
+
+        for (view, ox, oy, tw, th) in tiles {
+            if !buckets.is_empty() {
+                render_tile(buckets, palette, opts, view, ox, oy, tw, th, w, &mut fb);
+            }
+            draw_label(
+                view.label(),
+                ox + 6,
+                oy + 6,
+                [185, 192, 204, 255],
+                w,
+                h,
+                &mut fb,
+            );
+        }
+
+        // Subtle 1-pixel cross divider between quadrants.
+        let divider = [48, 52, 60, 255];
+        for y in 0..h {
+            fb[y * w + hw] = divider;
+        }
+        for x in 0..w {
+            fb[hh * w + x] = divider;
+        }
         return Ok(flatten(fb));
     }
 
-    // Pre-rotate every vertex / normal once per bucket; triangle
-    // indexing then points into the rotated arrays.
+    if !buckets.is_empty() {
+        render_tile(buckets, palette, opts, opts.view, 0, 0, w, h, w, &mut fb);
+    }
+    Ok(flatten(fb))
+}
+
+/// Convenience wrapper around [`render_to_rgba`] that writes the
+/// image as sRGB PNG at `out`.
+pub fn write_png(
+    grid: &Grid,
+    palette: &Palette,
+    opts: &RenderOptions,
+    out: &Path,
+) -> Result<(), RenderError> {
+    let rgba = render_to_rgba(grid, palette, opts)?;
+    write_rgba_png(&rgba, opts.width, opts.height, out)
+}
+
+/// Encode an RGBA8 buffer to an sRGB PNG byte vector in memory (zero FS I/O).
+pub fn encode_png_bytes(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, RenderError> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(rgba)?;
+    }
+    Ok(out)
+}
+
+/// Encode an RGBA8 buffer to an sRGB PNG file on disk.
+pub fn write_rgba_png(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    out: &Path,
+) -> Result<(), RenderError> {
+    let file = File::create(out)?;
+    let buf = BufWriter::new(file);
+    let mut encoder = png::Encoder::new(buf, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(rgba)?;
+    Ok(())
+}
+
+// --------------------------------------------------------------------
+// Tile rasterization & camera projection
+// --------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_tile(
+    buckets: &[(u8, MeshBuilder)],
+    palette: &Palette,
+    opts: &RenderOptions,
+    view: RenderView,
+    ox: usize,
+    oy: usize,
+    tw: usize,
+    th: usize,
+    stride: usize,
+    fb: &mut [[u8; 4]],
+) {
+    let basis = view_basis(view);
     let mut tris: Vec<Tri> = Vec::new();
     let mut bounds = Bounds2::empty();
 
-    for (ci, builder) in &buckets {
+    for (ci, builder) in buckets {
         let color = palette.get(*ci).unwrap_or(Color::WHITE);
         let lin = color.to_linear();
         let rgb = [lin.red, lin.green, lin.blue];
 
-        let rotated_pos: Vec<[f32; 3]> =
-            builder.positions.iter().map(|p| rotate_iso(*p)).collect();
-        let rotated_nrm: Vec<[f32; 3]> =
-            builder.normals.iter().map(|n| rotate_iso(*n)).collect();
+        let rotated_pos: Vec<[f32; 3]> = builder
+            .positions
+            .iter()
+            .map(|p| apply_basis(&basis, *p))
+            .collect();
+        let rotated_nrm: Vec<[f32; 3]> = builder
+            .normals
+            .iter()
+            .map(|n| apply_basis(&basis, *n))
+            .collect();
 
         for p in &rotated_pos {
             bounds.include(p[0], p[1]);
@@ -143,9 +282,6 @@ pub fn render_to_rgba(
             let i2 = chunk[2] as usize;
             tris.push(Tri {
                 v: [rotated_pos[i0], rotated_pos[i1], rotated_pos[i2]],
-                // The mesher guarantees every vertex in a triangle shares
-                // a normal (one normal per quad). Using the first vertex's
-                // is safe and avoids an averaging step.
                 n: rotated_nrm[i0],
                 color: rgb,
             });
@@ -153,30 +289,43 @@ pub fn render_to_rgba(
     }
 
     if tris.is_empty() {
-        return Ok(flatten(fb));
+        return;
     }
 
     let model_w = (bounds.max_x - bounds.min_x).max(1e-3);
     let model_h = (bounds.max_y - bounds.min_y).max(1e-3);
-    let margin_x = opts.width as f32 * opts.margin;
-    let margin_y = opts.height as f32 * opts.margin;
-    let avail_w = (opts.width as f32 - 2.0 * margin_x).max(1.0);
-    let avail_h = (opts.height as f32 - 2.0 * margin_y).max(1.0);
+    let margin_x = tw as f32 * opts.margin;
+    let margin_y = th as f32 * opts.margin;
+    let avail_w = (tw as f32 - 2.0 * margin_x).max(1.0);
+    let avail_h = (th as f32 - 2.0 * margin_y).max(1.0);
     let scale = (avail_w / model_w).min(avail_h / model_h);
     let cx_model = (bounds.min_x + bounds.max_x) * 0.5;
     let cy_model = (bounds.min_y + bounds.max_y) * 0.5;
-    let cx_screen = opts.width as f32 * 0.5;
-    let cy_screen = opts.height as f32 * 0.5;
+    let cx_screen = tw as f32 * 0.5;
+    let cy_screen = th as f32 * 0.5;
 
-    let mut depth = vec![f32::NEG_INFINITY; w * h];
+    let mut depth = vec![f32::NEG_INFINITY; tw * th];
+    let mut tile_fb = vec![
+        [opts.background[0], opts.background[1], opts.background[2], 255u8];
+        tw * th
+    ];
     let light = normalize3(opts.light_dir);
+    let mut z_min = f32::INFINITY;
+    let mut z_max = f32::NEG_INFINITY;
 
     for t in &tris {
+        // Backface cull in camera space (normal pointing away from +Z viewer).
+        let n = normalize3(t.n);
+        if n[2] < -1e-4 {
+            continue;
+        }
         let p0 = project(&t.v[0], cx_model, cy_model, scale, cx_screen, cy_screen);
         let p1 = project(&t.v[1], cx_model, cy_model, scale, cx_screen, cy_screen);
         let p2 = project(&t.v[2], cx_model, cy_model, scale, cx_screen, cy_screen);
 
-        let n = normalize3(t.n);
+        z_min = z_min.min(p0[2]).min(p1[2]).min(p2[2]);
+        z_max = z_max.max(p0[2]).max(p1[2]).max(p2[2]);
+
         let nl = (n[0] * light[0] + n[1] * light[1] + n[2] * light[2]).max(0.0);
         let shade = opts.ambient + (1.0 - opts.ambient) * nl;
 
@@ -192,35 +341,99 @@ pub fn render_to_rgba(
             255u8,
         ];
 
-        rasterize(&p0, &p1, &p2, pixel, w, h, &mut fb, &mut depth);
+        rasterize(&p0, &p1, &p2, pixel, tw, th, &mut tile_fb, &mut depth);
     }
 
-    Ok(flatten(fb))
+    if opts.outline && z_max > z_min {
+        apply_silhouette_outline(tw, th, (z_max - z_min) * 0.08, &depth, &mut tile_fb);
+    }
+
+    for y in 0..th {
+        let dst_row = (oy + y) * stride + ox;
+        let src_row = y * tw;
+        fb[dst_row..dst_row + tw].copy_from_slice(&tile_fb[src_row..src_row + tw]);
+    }
 }
 
-/// Convenience wrapper around [`render_to_rgba`] that writes the
-/// image as sRGB PNG at `out`.
-pub fn write_png(
-    grid: &Grid,
-    palette: &Palette,
-    opts: &RenderOptions,
-    out: &Path,
-) -> Result<(), RenderError> {
-    let rgba = render_to_rgba(grid, palette, opts)?;
-    let file = File::create(out)?;
-    let buf = BufWriter::new(file);
-    let mut encoder = png::Encoder::new(buf, opts.width, opts.height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(&rgba)?;
-    Ok(())
+/// 1-pixel silhouette & depth-jump darkening pass (zero extra geometry).
+fn apply_silhouette_outline(
+    tw: usize,
+    th: usize,
+    depth_thresh: f32,
+    depth: &[f32],
+    tile_fb: &mut [[u8; 4]],
+) {
+    let outline_px = [14u8, 15, 18, 255];
+    let mut mask = vec![false; tw * th];
+    for y in 0..th {
+        for x in 0..tw {
+            let idx = y * tw + x;
+            let z = depth[idx];
+            if !z.is_finite() {
+                continue;
+            }
+            let mut is_edge = false;
+            for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                let nx = x as isize + dx;
+                let ny = y as isize + dy;
+                if nx < 0 || ny < 0 || nx >= tw as isize || ny >= th as isize {
+                    is_edge = true;
+                    break;
+                }
+                let nz = depth[ny as usize * tw + nx as usize];
+                if !nz.is_finite() || (z - nz) > depth_thresh {
+                    is_edge = true;
+                    break;
+                }
+            }
+            mask[idx] = is_edge;
+        }
+    }
+    for (idx, &edge) in mask.iter().enumerate() {
+        if edge {
+            tile_fb[idx] = outline_px;
+        }
+    }
 }
 
-// --------------------------------------------------------------------
-// Internals
-// --------------------------------------------------------------------
+/// 3×3 orthonormal camera basis rows `[right, up, forward]` so
+/// `apply_basis(p) = [dot(right,p), dot(up,p), dot(forward,p)]`.
+fn view_basis(view: RenderView) -> [[f32; 3]; 3] {
+    match view {
+        RenderView::Iso | RenderView::Quad => {
+            const YAW: f32 = -std::f32::consts::FRAC_PI_4; // -45°
+            const PITCH: f32 = 0.615_479_7; // asin(1/sqrt(3))
+            let ycos = YAW.cos();
+            let ysin = YAW.sin();
+            let pcos = PITCH.cos();
+            let psin = PITCH.sin();
+            [
+                [ycos, 0.0, ysin],
+                [psin * ysin, pcos, -psin * ycos],
+                [-pcos * ysin, psin, pcos * ycos],
+            ]
+        }
+        // Looking from +Z toward origin: screen +X = +X, +Y = +Y, depth = +Z.
+        RenderView::Front => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        // Looking from -Z toward origin: screen +X = -X, +Y = +Y, depth = -Z.
+        RenderView::Back => [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+        // Looking from +X toward origin: screen +X = -Z, +Y = +Y, depth = +X.
+        RenderView::Right => [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        // Looking from -X toward origin: screen +X = +Z, +Y = +Y, depth = -X.
+        RenderView::Left => [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+        // Looking from +Y downward: screen +X = +X, +Y = -Z, depth = +Y.
+        RenderView::Top => [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+    }
+}
+
+#[inline]
+fn apply_basis(b: &[[f32; 3]; 3], p: [f32; 3]) -> [f32; 3] {
+    [
+        b[0][0] * p[0] + b[0][1] * p[1] + b[0][2] * p[2],
+        b[1][0] * p[0] + b[1][1] * p[1] + b[1][2] * p[2],
+        b[2][0] * p[0] + b[2][1] * p[1] + b[2][2] * p[2],
+    ]
+}
 
 struct Tri {
     v: [[f32; 3]; 3],
@@ -270,16 +483,11 @@ fn project(
     cy_screen: f32,
 ) -> [f32; 3] {
     let sx = (p[0] - cx_model) * scale + cx_screen;
-    // Screen Y grows downward; model Y grows up.
     let sy = cy_screen - (p[1] - cy_model) * scale;
-    // Depth: after `rotate_iso`, the world's (+X,+Y,+Z) corner lands
-    // at the largest +Z. We keep "greater z = closer" so the z-test
-    // is `z > zbuf[idx]`.
-    let sz = p[2];
-    [sx, sy, sz]
+    [sx, sy, p[2]]
 }
 
-#[allow(clippy::too_many_arguments)] // triangle + target framebuffer; splitting into a struct buys nothing
+#[allow(clippy::too_many_arguments)]
 fn rasterize(
     p0: &[f32; 3],
     p1: &[f32; 3],
@@ -314,9 +522,10 @@ fn rasterize(
     let ccw = area > 0.0;
 
     for y in min_y..=max_y {
+        let py = y as f32 + 0.5;
+        let row = y as usize * w;
         for x in min_x..=max_x {
             let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
             let w0 = edge(p1[0], p1[1], p2[0], p2[1], px, py);
             let w1 = edge(p2[0], p2[1], p0[0], p0[1], px, py);
             let w2 = edge(p0[0], p0[1], p1[0], p1[1], px, py);
@@ -328,11 +537,8 @@ fn rasterize(
             if !inside {
                 continue;
             }
-            let b0 = w0 * inv_area;
-            let b1 = w1 * inv_area;
-            let b2 = w2 * inv_area;
-            let z = b0 * p0[2] + b1 * p1[2] + b2 * p2[2];
-            let idx = y as usize * w + x as usize;
+            let z = (w0 * p0[2] + w1 * p1[2] + w2 * p2[2]) * inv_area;
+            let idx = row + x as usize;
             if z > zbuf[idx] {
                 zbuf[idx] = z;
                 fb[idx] = color;
@@ -346,45 +552,10 @@ fn edge(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
     (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
 }
 
-/// World-to-iso-camera rotation. Yaw first (−45° about Y), then pitch
-/// (≈ 35.264° about X). The constants are pre-baked so the hot loop
-/// never hits `asin`.
-///
-/// Sign convention (verified by trace):
-/// * world (+X, +Y, +Z) ↦ rotated (+0, +0, +√3). Biggest +Z =
-///   closest to the viewer.
-/// * world (−X, −Y, −Z) ↦ rotated (0, 0, −√3). Furthest.
-///
-/// The screen axes are then the rotated x and y; `rotated_z` is the
-/// depth value the z-buffer sorts on.
-#[inline]
-fn rotate_iso(p: [f32; 3]) -> [f32; 3] {
-    const YAW: f32 = -std::f32::consts::FRAC_PI_4; // −45°
-    // asin(1/√3) — the canonical isometric tilt. Precomputed to avoid
-    // stdlib math in the inner loop.
-    const PITCH: f32 = 0.615_479_7;
-    let ycos = YAW.cos();
-    let ysin = YAW.sin();
-    let pcos = PITCH.cos();
-    let psin = PITCH.sin();
-
-    let x1 = ycos * p[0] + ysin * p[2];
-    let y1 = p[1];
-    let z1 = -ysin * p[0] + ycos * p[2];
-
-    let x2 = x1;
-    let y2 = pcos * y1 - psin * z1;
-    let z2 = psin * y1 + pcos * z1;
-
-    [x2, y2, z2]
-}
-
 #[inline]
 fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let len2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
     if len2 < 1e-12 {
-        // Defensive default — geometry with zero normals shouldn't reach
-        // us, but if it did, point "up" so shading doesn't go NaN.
         return [0.0, 1.0, 0.0];
     }
     let inv = 1.0 / len2.sqrt();
@@ -411,6 +582,55 @@ fn flatten(fb: Vec<[u8; 4]>) -> Vec<u8> {
         out.extend_from_slice(&px);
     }
     out
+}
+
+// Minimal 3×5 uppercase bitmap font for quad-view corner labels (zero deps).
+fn glyph_3x5(ch: char) -> [u8; 5] {
+    match ch {
+        'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        'S' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        'O' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
+        'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
+        'N' => [0b101, 0b111, 0b111, 0b101, 0b101],
+        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        'G' => [0b111, 0b100, 0b101, 0b101, 0b111],
+        'H' => [0b101, 0b101, 0b111, 0b101, 0b101],
+        'P' => [0b111, 0b101, 0b111, 0b100, 0b100],
+        _ => [0; 5],
+    }
+}
+
+fn draw_label(
+    text: &str,
+    x0: usize,
+    y0: usize,
+    color: [u8; 4],
+    w: usize,
+    h: usize,
+    fb: &mut [[u8; 4]],
+) {
+    let scale = if w >= 384 && h >= 384 { 2 } else { 1 };
+    for (ci, ch) in text.chars().enumerate() {
+        let rows = glyph_3x5(ch);
+        let gx = x0 + ci * 4 * scale;
+        for (ry, bits) in rows.iter().enumerate() {
+            for rx in 0..3usize {
+                if (bits >> (2 - rx)) & 1 == 0 {
+                    continue;
+                }
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        let px = gx + rx * scale + sx;
+                        let py = y0 + ry * scale + sy;
+                        if px < w && py < h {
+                            fb[py * w + px] = color;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // --------------------------------------------------------------------
@@ -464,16 +684,7 @@ mod tests {
             .chunks_exact(4)
             .filter(|c| c[0] != bg[0] || c[1] != bg[1] || c[2] != bg[2])
             .count();
-        assert!(
-            non_bg > 0,
-            "painted grid should draw *some* non-background pixels"
-        );
-        // Sanity: at least ~1% of pixels should be shape; iso of a
-        // 3-cell blob covers a lot more than that even at 64px.
-        assert!(
-            non_bg >= 32,
-            "painted grid should cover more than a few stray pixels: {non_bg}"
-        );
+        assert!(non_bg >= 32, "painted grid should cover >=32 px: {non_bg}");
     }
 
     #[test]
@@ -509,13 +720,76 @@ mod tests {
         let grid = sample_grid();
         let palette = Palette::default();
         let opts = RenderOptions {
-            width: 48,
-            height: 48,
+            width: 64,
+            height: 64,
+            view: RenderView::Quad,
+            outline: true,
             ..Default::default()
         };
         let a = render_to_rgba(&grid, &palette, &opts).unwrap();
         let b = render_to_rgba(&grid, &palette, &opts).unwrap();
         assert_eq!(a, b, "same inputs must produce identical bytes");
+    }
+
+    #[test]
+    fn quad_view_renders_all_four_quadrants_and_dividers() {
+        let grid = sample_grid();
+        let palette = Palette::default();
+        let opts = RenderOptions {
+            width: 128,
+            height: 128,
+            view: RenderView::Quad,
+            ..Default::default()
+        };
+        let rgba = render_to_rgba(&grid, &palette, &opts).unwrap();
+        let bg = opts.background;
+        let count_quad = |x0: usize, y0: usize| -> usize {
+            let mut n = 0;
+            // Skip label region and divider line.
+            for y in (y0 + 16)..(y0 + 60) {
+                for x in (x0 + 4)..(x0 + 60) {
+                    let i = (y * 128 + x) * 4;
+                    if rgba[i] != bg[0] || rgba[i + 1] != bg[1] || rgba[i + 2] != bg[2] {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(count_quad(0, 0) > 20, "ISO quadrant should have geometry");
+        assert!(count_quad(64, 0) > 20, "FRONT quadrant should have geometry");
+        assert!(count_quad(0, 64) > 20, "RIGHT quadrant should have geometry");
+        assert!(count_quad(64, 64) > 20, "TOP quadrant should have geometry");
+    }
+
+    #[test]
+    fn all_cardinal_views_produce_valid_images() {
+        let grid = sample_grid();
+        let palette = Palette::default();
+        for view in [
+            RenderView::Iso,
+            RenderView::Front,
+            RenderView::Back,
+            RenderView::Right,
+            RenderView::Left,
+            RenderView::Top,
+        ] {
+            let opts = RenderOptions {
+                width: 64,
+                height: 64,
+                view,
+                outline: true,
+                ..Default::default()
+            };
+            let rgba = render_to_rgba(&grid, &palette, &opts).unwrap();
+            assert_eq!(rgba.len(), 64 * 64 * 4);
+            let bg = opts.background;
+            let non_bg = rgba
+                .chunks_exact(4)
+                .filter(|c| c[0] != bg[0] || c[1] != bg[1] || c[2] != bg[2])
+                .count();
+            assert!(non_bg > 20, "view {view:?} should render geometry");
+        }
     }
 
     #[test]
@@ -532,10 +806,8 @@ mod tests {
         write_png(&grid, &palette, &opts, &path).unwrap();
 
         let bytes = std::fs::read(&path).unwrap();
-        // PNG magic: 89 50 4E 47 0D 0A 1A 0A
         assert_eq!(&bytes[..8], &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-        // Decode back and check dimensions.
         let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
         let reader = decoder.read_info().unwrap();
         assert_eq!(reader.info().width, 32);
@@ -544,12 +816,8 @@ mod tests {
 
     #[test]
     fn top_face_is_lit_brighter_than_side() {
-        // A tall single column: top face fully lit by our fixed
-        // up-and-front light, the -X side face significantly less so.
-        // This guards against regressions in the rotation/shading
-        // math where "dark side" and "lit side" get swapped.
         let mut g = Grid::with_size(8, 8);
-        g.paint(3, 3, 2, 4); // palette 2 = sky/blue in defaults
+        g.paint(3, 3, 2, 4);
         let palette = Palette::default();
         let opts = RenderOptions {
             width: 128,
@@ -558,9 +826,6 @@ mod tests {
         };
         let rgba = render_to_rgba(&g, &palette, &opts).unwrap();
 
-        // Sample a pixel near the top of the model and one on the
-        // lower-left silhouette. The top sample should have higher
-        // average luminance.
         let pixel_at = |x: usize, y: usize| -> [u8; 3] {
             let i = (y * 128 + x) * 4;
             [rgba[i], rgba[i + 1], rgba[i + 2]]

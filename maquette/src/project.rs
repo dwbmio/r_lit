@@ -54,10 +54,10 @@
 
 use std::path::{Path, PathBuf};
 
-use bevy::prelude::{Color, Resource};
 use serde::{Deserialize, Serialize};
 
-use crate::grid::{Cell, Grid, Palette};
+use crate::color::Color;
+use crate::grid::{Cell, Grid, Palette, VoxelSpan};
 use crate::texture_meta::{PaletteSlotMeta, TexturePrefs};
 
 /// File extension used for Maquette project files.
@@ -70,8 +70,9 @@ pub const FILE_EXT: &str = "maq";
 /// opts into `*.maq.swap` too.
 pub const SWAP_SUFFIX: &str = ".swap";
 
-/// Schema version the exporter currently writes.
-pub const SCHEMA_VERSION: u32 = 4;
+/// Maximum schema version supported by this build.
+/// v4 = 2D grid + sparse palette + texture meta; v5 = adds sparse 3D `grid.spans`.
+pub const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Serialize, Deserialize)]
 struct ProjectFile {
@@ -115,6 +116,8 @@ struct GridPayload {
     w: usize,
     h: usize,
     cells: Vec<Cell>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spans: Vec<VoxelSpan>,
 }
 
 /// On-disk color record. sRGBA 0..1 floats — stable across Bevy
@@ -187,12 +190,14 @@ impl ProjectFile {
             })
             .collect();
 
+        let version = if grid.spans.is_empty() { 4 } else { SCHEMA_VERSION };
         Self {
-            version: SCHEMA_VERSION,
+            version,
             grid: GridPayload {
                 w: grid.w,
                 h: grid.h,
                 cells: grid.cells.clone(),
+                spans: grid.spans.clone(),
             },
             selected_color: palette.selected,
             palette: Some(
@@ -227,6 +232,7 @@ impl ProjectFile {
         grid.w = self.grid.w;
         grid.h = self.grid.h;
         grid.cells = self.grid.cells;
+        grid.spans = self.grid.spans;
         grid.dirty = true;
 
         // v2 and v3: restore saved palette. v1: fall back to the
@@ -295,7 +301,8 @@ impl ProjectFile {
 /// project that was never touched by the AI texture pipeline
 /// round-trips with all-defaults and is byte-identical (modulo
 /// field ordering) to itself.
-#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "gui", derive(bevy::prelude::Resource))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectMeta {
     /// Free-form sentence the user types once for the whole model.
     /// Empty by default — older projects that never set it look
@@ -875,23 +882,50 @@ mod tests {
     }
 
     #[test]
-    fn future_version_5_is_still_rejected() {
-        // Defensive: the `version > SCHEMA_VERSION` check still
-        // works after the v4 bump. If a future build accidentally
-        // writes version 5 ahead of us, we should refuse it
-        // explicitly rather than silently mis-parse.
+    fn future_version_6_is_still_rejected() {
         let dir = tempdir();
-        let path = dir.join("v5.maq");
+        let path = dir.join("v6.maq");
         let payload = serde_json::json!({
-            "version": 5,
+            "version": 6,
             "grid": { "w": 1, "h": 1, "cells": [ { "color_idx": null, "height": 0 } ] },
             "selected_color": 0
         });
         std::fs::write(&path, payload.to_string()).unwrap();
         assert!(matches!(
             read_project(&path),
-            Err(ProjectError::UnsupportedVersion(5))
+            Err(ProjectError::UnsupportedVersion(6))
         ));
+    }
+
+    #[test]
+    fn v5_spans_round_trip_preserves_3d_intervals_and_primitives() {
+        use crate::grid::{ShapeKind, VoxelSpan};
+        let dir = tempdir();
+        let path = dir.join("spans.maq");
+        let mut grid = Grid::with_size(6, 6);
+        grid.paint(2, 2, 0, 3);
+        grid.add_span(VoxelSpan {
+            x: 2,
+            z: 2,
+            y0: 3,
+            y1: 5,
+            color_idx: 3,
+            shape: ShapeKind::Cone,
+            rot: 2,
+        });
+        let palette = Palette::default();
+        write_project(&path, &grid, &palette).unwrap();
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["version"], 5);
+
+        let (loaded, _) = read_project(&path).unwrap();
+        assert_eq!(loaded.spans.len(), 1);
+        assert_eq!(loaded.spans[0].y0, 3);
+        assert_eq!(loaded.spans[0].y1, 5);
+        assert_eq!(loaded.spans[0].shape, ShapeKind::Cone);
+        assert_eq!(loaded.spans[0].rot, 2);
     }
 
     fn tempdir() -> std::path::PathBuf {

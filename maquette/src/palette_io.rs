@@ -29,9 +29,9 @@
 use std::fs;
 use std::path::Path;
 
-use bevy::prelude::Color;
 use serde::{Deserialize, Serialize};
 
+use crate::color::Color;
 use crate::grid::{Palette, MAX_PALETTE_SLOTS};
 
 pub const SCHEMA_VERSION: u32 = 1;

@@ -571,6 +571,9 @@ fn make_mesh_for_shape(shape: ShapeKind) -> Mesh {
     match shape {
         ShapeKind::Cube => Mesh::from(Cuboid::new(1.0, 1.0, 1.0)),
         ShapeKind::Sphere => Mesh::from(Sphere::new(0.55)),
+        ShapeKind::Cylinder => Mesh::from(Cylinder::new(0.5, 1.0)),
+        ShapeKind::Cone => Mesh::from(Cone::new(0.5, 1.0)),
+        ShapeKind::Wedge => Mesh::from(Cuboid::new(1.0, 1.0, 1.0)),
     }
 }
 

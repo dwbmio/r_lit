@@ -293,20 +293,16 @@ fn encode_png_rgb(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>, png::E
 /// variable is set, which on a normal desktop never happens — but
 /// the CLI still handles it (`--no-cache`).
 pub fn default_cache_dir() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("maquette").join("textures"));
-        }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") && !xdg.is_empty() {
+        return Some(PathBuf::from(xdg).join("maquette").join("textures"));
     }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return Some(
-                PathBuf::from(home)
-                    .join(".cache")
-                    .join("maquette")
-                    .join("textures"),
-            );
-        }
+    if let Ok(home) = std::env::var("HOME") && !home.is_empty() {
+        return Some(
+            PathBuf::from(home)
+                .join(".cache")
+                .join("maquette")
+                .join("textures"),
+        );
     }
     None
 }
@@ -359,16 +355,14 @@ pub fn generate_cached(
     request: &TextureRequest,
     cache_dir: Option<&Path>,
 ) -> Result<TextureBytes, ProviderError> {
-    if let Some(dir) = cache_dir {
-        if let Some(hit) = cache_get(dir, request)? {
-            log::info!(
-                "texgen: cache hit (provider={}, seed={}, prompt={:?})",
-                provider.name(),
-                request.seed,
-                truncate_for_log(&request.prompt),
-            );
-            return Ok(hit);
-        }
+    if let Some(dir) = cache_dir && let Some(hit) = cache_get(dir, request)? {
+        log::info!(
+            "texgen: cache hit (provider={}, seed={}, prompt={:?})",
+            provider.name(),
+            request.seed,
+            truncate_for_log(&request.prompt),
+        );
+        return Ok(hit);
     }
 
     log::info!(
@@ -935,10 +929,10 @@ pub mod rustyme {
                 "cache_key":     request.cache_key(),
                 "output_format": "png",
             });
-            if let Some(mode) = self.config.style_mode.as_deref() {
-                if let Some(obj) = kwargs.as_object_mut() {
-                    obj.insert("style_mode".to_string(), Value::String(mode.to_string()));
-                }
+            if let Some(mode) = self.config.style_mode.as_deref()
+                && let Some(obj) = kwargs.as_object_mut()
+            {
+                obj.insert("style_mode".to_string(), Value::String(mode.to_string()));
             }
             let envelope = TaskEnvelope {
                 id: &task_id,
@@ -980,12 +974,12 @@ pub mod rustyme {
                 if remaining.is_zero() {
                     // Best-effort cancel so the task doesn't keep
                     // billing on someone else's GPU.
-                    if let Some(admin) = &self.config.admin_base_url {
-                        if let Err(e) = revoke(admin, &task_id) {
-                            log::warn!(
-                                "texgen: revoke({task_id}) after timeout failed: {e}"
-                            );
-                        }
+                    if let Some(admin) = &self.config.admin_base_url
+                        && let Err(e) = revoke(admin, &task_id)
+                    {
+                        log::warn!(
+                            "texgen: revoke({task_id}) after timeout failed: {e}"
+                        );
                     }
                     return Err(ProviderError::Remote(format!(
                         "rustyme: timed out after {:.1?} waiting for result \

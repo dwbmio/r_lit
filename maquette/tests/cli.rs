@@ -330,7 +330,7 @@ fn cli_palette_export_import_round_trip() {
     dst_grid.paint(0, 0, 0, 1);
     let mut dst_palette = Palette::default();
     if let Some(slot) = dst_palette.colors.get_mut(0) {
-        *slot = Some(bevy::prelude::Color::srgb(0.12, 0.34, 0.56));
+        *slot = Some(maquette::color::Color::srgb(0.12, 0.34, 0.56));
     }
     let dst_path = tmp.path().join("dst.maq");
     project::write_project(&dst_path, &dst_grid, &dst_palette).unwrap();
@@ -885,4 +885,536 @@ fn cli_texture_gen_rustyme_requires_redis_url() {
         stderr.contains("MAQUETTE_RUSTYME_REDIS_URL"),
         "stderr should name the missing env var, got: {stderr}"
     );
+}
+
+// ---------------------------------------------------------------------
+// `maquette-cli render --view quad --outline` & `maquette-cli lint` (v0.3.0)
+// ---------------------------------------------------------------------
+
+#[test]
+fn cli_render_quad_view_with_outline_writes_valid_png() {
+    let tmp = tempfile::tempdir().unwrap();
+    let maq = tmp.path().join("scene.maq");
+    let png = tmp.path().join("quad.png");
+
+    let mut grid = Grid::with_size(6, 6);
+    grid.paint(1, 1, 0, 3);
+    grid.paint(2, 1, 0, 2);
+    grid.paint(2, 2, 3, 1);
+    project::write_project(&maq, &grid, &Palette::default()).unwrap();
+
+    let output = Command::new(cli_bin())
+        .args(["render", "--view", "quad", "--outline", "--width", "256", "--height", "256", "--json"])
+        .arg(&maq)
+        .arg("-o")
+        .arg(&png)
+        .output()
+        .expect("failed to invoke maquette-cli render --view quad");
+    assert!(
+        output.status.success(),
+        "render quad failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("valid rlit_cli json envelope");
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["data"]["view"], "quad");
+    assert_eq!(envelope["data"]["outline"], true);
+
+    let bytes = std::fs::read(&png).unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
+    let reader = decoder.read_info().unwrap();
+    assert_eq!(reader.info().width, 256);
+    assert_eq!(reader.info().height, 256);
+}
+
+#[test]
+fn cli_lint_healthy_project_passes_strict_and_emits_json_envelope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let maq = tmp.path().join("good.maq");
+    let mut grid = Grid::with_size(6, 6);
+    grid.paint(1, 1, 0, 2);
+    grid.paint(2, 1, 2, 3);
+    project::write_project(&maq, &grid, &Palette::default()).unwrap();
+
+    let output = Command::new(cli_bin())
+        .args(["lint", "--strict", "--json"])
+        .arg(&maq)
+        .output()
+        .expect("failed to invoke maquette-cli lint");
+    assert!(
+        output.status.success(),
+        "healthy project must pass strict lint: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let env: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["mesh"]["watertight"], true);
+    assert_eq!(env["data"]["mesh"]["non_manifold_edges"], 0);
+    assert_eq!(env["data"]["connected_components"], 1);
+    assert!(env["data"]["compact"]
+        .as_str()
+        .unwrap()
+        .starts_with("OK | WT=ok NM=0 B=0 C=1"));
+}
+
+#[test]
+fn cli_lint_strict_fails_on_disconnected_islands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let maq = tmp.path().join("islands.maq");
+    let mut grid = Grid::with_size(8, 8);
+    grid.paint(0, 0, 0, 1);
+    grid.paint(6, 6, 1, 2);
+    project::write_project(&maq, &grid, &Palette::default()).unwrap();
+
+    // Non-strict succeeds (warnings only), strict fails with exit code 3 (input).
+    let non_strict = Command::new(cli_bin())
+        .args(["lint", "--compact"])
+        .arg(&maq)
+        .output()
+        .unwrap();
+    assert!(non_strict.status.success());
+    assert!(String::from_utf8_lossy(&non_strict.stdout).contains("DISCONNECTED_ISLANDS"));
+
+    let strict = Command::new(cli_bin())
+        .args(["lint", "--strict"])
+        .arg(&maq)
+        .output()
+        .unwrap();
+    assert_eq!(strict.status.code(), Some(3));
+}
+
+#[test]
+fn cli_lint_empty_project_fails_with_exit_3() {
+    let tmp = tempfile::tempdir().unwrap();
+    let maq = tmp.path().join("empty.maq");
+    project::write_project(&maq, &Grid::with_size(4, 4), &Palette::default()).unwrap();
+
+    let output = Command::new(cli_bin())
+        .args(["lint"])
+        .arg(&maq)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+}
+
+// ---------------------------------------------------------------------
+// `maquette-cli eval` & `maquette-cli spec` (v0.4.0)
+// ---------------------------------------------------------------------
+
+#[test]
+fn cli_eval_stdin_one_turn_writes_maq_glb_and_quad_png() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let maq = tmp.path().join("cottage.maq");
+    let glb = tmp.path().join("cottage.glb");
+    let png = tmp.path().join("cottage.png");
+
+    let script = r#"
+        canvas 12 12
+        meta "low-poly cottage"
+        pal wall=#e8dcc8 roof=#b84a39 grass=#4d8c4a
+        fill 0 0 12 12 h=1 c=grass
+        wall 2 2 8 8 h=4 c=wall
+        cut 5 9 2 1
+        box 3 3 6 6 h=6 c=roof
+        box 4 4 4 4 h=7 c=roof
+    "#;
+
+    let mut child = Command::new(cli_bin())
+        .args(["eval", "--strict", "--json", "--render-size", "256"])
+        .arg("--maq")
+        .arg(&maq)
+        .arg("--out")
+        .arg(&glb)
+        .arg("--render")
+        .arg(&png)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn maquette-cli eval");
+    child.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "eval failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let env: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["lint"]["strict_ok"], true);
+    assert_eq!(env["data"]["lint"]["mesh"]["watertight"], true);
+    assert_eq!(env["artifacts"].as_array().unwrap().len(), 3);
+
+    // Real glTF round-trip + saved .maq reload + PNG decode.
+    let (doc, buffers, _) = gltf::import(&glb).expect("eval GLB must parse cleanly");
+    assert!(!doc.meshes().next().is_none());
+    assert!(!buffers.is_empty());
+
+    let (reloaded_grid, _pal, meta) = project::read_project_with_meta(&maq).unwrap();
+    assert_eq!(reloaded_grid.w, 12);
+    assert_eq!(meta.model_description, "low-poly cottage");
+
+    let png_bytes = std::fs::read(&png).unwrap();
+    let reader = png::Decoder::new(std::io::Cursor::new(&png_bytes))
+        .read_info()
+        .unwrap();
+    assert_eq!(reader.info().width, 256);
+    assert_eq!(reader.info().height, 256);
+}
+
+#[test]
+fn cli_eval_strict_rejects_islands_without_writing_outputs() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let glb = tmp.path().join("bad.glb");
+
+    let mut child = Command::new(cli_bin())
+        .args(["eval", "--strict", "--out"])
+        .arg(&glb)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"canvas 8 8\npillar 0 0 h=1 c=0\npillar 6 6 h=1 c=1\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(!glb.exists(), "strict failure must not write output files");
+}
+
+#[test]
+fn cli_spec_prints_compact_language_reference() {
+    let output = Command::new(cli_bin()).arg("spec").output().unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("Maq-Script"));
+    assert!(text.contains("canvas"));
+    assert!(text.contains("mirror"));
+    // Budget guard: spec stays compact (< 2500 chars ≈ < 500 tokens).
+    assert!(text.len() < 2500, "spec grew too large: {} bytes", text.len());
+}
+
+// ---------------------------------------------------------------------
+// v0.5.0: 3D spans, 5 primitives, real UVs & embedded texture GLB export
+// ---------------------------------------------------------------------
+
+#[test]
+fn cli_export_embeds_uvs_and_cached_slot_texture_in_glb() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache_home = tmp.path().join("cache");
+    let tex_out = tmp.path().join("stone.png");
+    let maq = tmp.path().join("textured.maq");
+    let glb = tmp.path().join("textured.glb");
+
+    // 1. Generate a deterministic mock texture into the isolated cache dir.
+    let tex_gen = Command::new(cli_bin())
+        .env("XDG_CACHE_HOME", &cache_home)
+        .args([
+            "texture", "gen",
+            "--prompt", "mossy cobblestone",
+            "--seed", "7",
+            "--width", "32",
+            "--height", "32",
+            "--json",
+            "--out",
+        ])
+        .arg(&tex_out)
+        .output()
+        .unwrap();
+    assert!(tex_gen.status.success());
+    let env: serde_json::Value = serde_json::from_slice(&tex_gen.stdout).unwrap();
+    let cache_key = env["data"]["cache_key"].as_str().unwrap().to_string();
+
+    // 2. Bind that texture handle to palette slot 0 and export GLB.
+    let mut grid = Grid::with_size(4, 4);
+    grid.paint(1, 1, 0, 2);
+    let mut palette = Palette::default();
+    palette.set_texture(
+        0,
+        Some(maquette::texture_meta::TextureHandle {
+            cache_key,
+            generated_at: 1_700_000_000,
+        }),
+    );
+    project::write_project(&maq, &grid, &palette).unwrap();
+
+    let exp = Command::new(cli_bin())
+        .env("XDG_CACHE_HOME", &cache_home)
+        .args(["export", "--no-outline"])
+        .arg(&maq)
+        .arg("-o")
+        .arg(&glb)
+        .output()
+        .unwrap();
+    assert!(
+        exp.status.success(),
+        "textured export failed: {}",
+        String::from_utf8_lossy(&exp.stderr)
+    );
+
+    // 3. Verify real TEXCOORD_0 + embedded PNG image + baseColorTexture via `gltf`.
+    let (doc, _buffers, images) = gltf::import(&glb).expect("textured GLB must import cleanly");
+    assert_eq!(images.len(), 1, "expected 1 embedded PNG image in GLB");
+    assert_eq!((images[0].width, images[0].height), (32, 32));
+    let mat = doc.materials().next().expect("material");
+    assert!(
+        mat.pbr_metallic_roughness().base_color_texture().is_some(),
+        "material must bind baseColorTexture"
+    );
+    let prim = doc.meshes().next().unwrap().primitives().next().unwrap();
+    assert!(
+        prim.get(&gltf::Semantic::TexCoords(0)).is_some(),
+        "primitive must expose TEXCOORD_0"
+    );
+}
+
+// ---------------------------------------------------------------------
+// v0.6.0: stdio JSON-RPC 2.0 MCP server (`maquette-cli mcp`)
+// ---------------------------------------------------------------------
+
+#[test]
+fn cli_mcp_stdio_round_trip_one_turn_eval_and_export() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let glb = tmp.path().join("mcp_bridge.glb");
+    let png = tmp.path().join("mcp_bridge.png");
+
+    let reqs = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        serde_json::json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{
+                "name":"eval",
+                "arguments":{
+                    "code":"canvas 12 8\npal s=#8a8f98\nbox 2 2 8 4 h=4 c=s\ncut 4 2 4 4 y0=0 h=2",
+                    "strict":true,
+                    "out":[glb.to_str().unwrap(), png.to_str().unwrap()],
+                    "size":128
+                }
+            }
+        }),
+    );
+
+    let mut child = Command::new(cli_bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn maquette-cli mcp");
+    child.stdin.as_mut().unwrap().write_all(reqs.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "mcp server failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(lines[2]["result"]["isError"], false);
+    assert!(glb.exists() && png.exists());
+
+    // Verify GLB parses cleanly with `gltf`.
+    let (doc, _, _) = gltf::import(&glb).unwrap();
+    assert!(doc.meshes().next().is_some());
+}
+
+// ---------------------------------------------------------------------
+// v0.7.0: Universal pure-Rust `.glb` finishing pipeline (`polish`)
+// ---------------------------------------------------------------------
+
+#[test]
+fn cli_polish_normalizes_shrinks_texture_bakes_outline_collision_and_renders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache_home = tmp.path().join("cache");
+    let tex_out = tmp.path().join("t.png");
+    let maq = tmp.path().join("in.maq");
+    let raw_glb = tmp.path().join("raw.glb");
+    let polished_glb = tmp.path().join("polished.glb");
+    let quad_png = tmp.path().join("polished_quad.png");
+
+    // Create a 64x64 textured raw GLB with no outline.
+    let tex_gen = Command::new(cli_bin())
+        .env("XDG_CACHE_HOME", &cache_home)
+        .args([
+            "texture", "gen",
+            "--prompt", "wooden planks",
+            "--seed", "3",
+            "--width", "64",
+            "--height", "64",
+            "--json",
+            "--out",
+        ])
+        .arg(&tex_out)
+        .output()
+        .unwrap();
+    assert!(tex_gen.status.success());
+    let key = serde_json::from_slice::<serde_json::Value>(&tex_gen.stdout).unwrap()["data"]["cache_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut g = Grid::with_size(6, 6);
+    g.paint(1, 1, 0, 4);
+    let mut p = Palette::default();
+    p.set_texture(
+        0,
+        Some(maquette::texture_meta::TextureHandle {
+            cache_key: key,
+            generated_at: 1_700_000_000,
+        }),
+    );
+    project::write_project(&maq, &g, &p).unwrap();
+
+    let exp = Command::new(cli_bin())
+        .env("XDG_CACHE_HOME", &cache_home)
+        .args(["export", "--no-outline"])
+        .arg(&maq)
+        .arg("-o")
+        .arg(&raw_glb)
+        .output()
+        .unwrap();
+    assert!(exp.status.success());
+
+    // Now run `maquette-cli polish` on that raw GLB!
+    let pol = Command::new(cli_bin())
+        .args([
+            "polish",
+            "--height", "1.8",
+            "--max-tex", "16",
+            "--posterize", "4",
+            "--collision",
+            "--render-size", "256",
+            "--json",
+        ])
+        .arg(&raw_glb)
+        .arg("-o")
+        .arg(&polished_glb)
+        .arg("--render")
+        .arg(&quad_png)
+        .output()
+        .expect("failed to run maquette-cli polish");
+    assert!(
+        pol.status.success(),
+        "polish failed: {}",
+        String::from_utf8_lossy(&pol.stderr)
+    );
+    let env: serde_json::Value = serde_json::from_slice(&pol.stdout).unwrap();
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["data"]["outline_baked"], true);
+    assert_eq!(env["data"]["collision_added"], true);
+    assert_eq!(env["data"]["textures_processed"], 1);
+    assert_eq!(env["data"]["invariants"]["grounded"], true);
+
+    let (doc, _, images) = gltf::import(&polished_glb).unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!((images[0].width, images[0].height), (16, 16));
+    let names: Vec<String> = doc
+        .nodes()
+        .filter_map(|n| n.name().map(String::from))
+        .collect();
+    assert!(names.contains(&"Body_outline".to_string()));
+    assert!(names.contains(&"UCX_Collision".to_string()));
+    assert!(quad_png.exists());
+}
+
+// ---------------------------------------------------------------------
+// v0.8.0: Dual-engine router & isolated external `forma` bridge
+// ---------------------------------------------------------------------
+
+#[test]
+fn cli_bridge_auto_routes_native_and_external_forma_subprocess_into_polish() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Auto-route native Maq-Script → polish (zero external binary needed).
+    let out_native = tmp.path().join("native.glb");
+    let png_native = tmp.path().join("native.png");
+    let mut c1 = Command::new(cli_bin())
+        .args(["bridge", "--height", "1.4", "--collision", "--render-size", "128", "--json", "-o"])
+        .arg(&out_native)
+        .arg("--render")
+        .arg(&png_native)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c1.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"canvas 8 8\npal a=#b84a39\nbox 2 2 4 4 h=4 c=a\n")
+        .unwrap();
+    let r1 = c1.wait_with_output().unwrap();
+    assert!(r1.status.success(), "native bridge failed: {}", String::from_utf8_lossy(&r1.stderr));
+    let env1: serde_json::Value = serde_json::from_slice(&r1.stdout).unwrap();
+    assert_eq!(env1["data"]["engine"], "maquette");
+    assert_eq!(env1["data"]["polish"]["outline_baked"], true);
+    assert_eq!(env1["data"]["polish"]["collision_added"], true);
+    assert!(out_native.exists() && png_native.exists());
+
+    // 2. Auto-route Forma-Pipe script through an isolated external subprocess
+    //    (mocked here via a tiny executable shim that emits a real raw GLB).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shim = tmp.path().join("fake-forma");
+        let shim_body = format!(
+            "#!/bin/sh\nOUT=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--out\" ]; then OUT=\"$2\"; shift 2; else shift; fi\ndone\n\"{}\" eval --no-outline --out \"$OUT\" <<'MQS'\ncanvas 8 8\npal s=#7e848d\nbox 2 2 4 4 h=3 c=s\nMQS\n",
+            cli_bin().display()
+        );
+        std::fs::write(&shim, shim_body).unwrap();
+        let mut perms = std::fs::metadata(&shim).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&shim, perms).unwrap();
+
+        let out_forma = tmp.path().join("forma_polished.glb");
+        let png_forma = tmp.path().join("forma_polished.png");
+        let mut c2 = Command::new(cli_bin())
+            .args(["bridge", "--height", "1.0", "--collision", "--render-size", "128", "--json", "--forma-bin"])
+            .arg(&shim)
+            .arg("-o")
+            .arg(&out_forma)
+            .arg("--render")
+            .arg(&png_forma)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c2.stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))\n")
+            .unwrap();
+        let r2 = c2.wait_with_output().unwrap();
+        assert!(r2.status.success(), "forma bridge failed: {}", String::from_utf8_lossy(&r2.stderr));
+        let env2: serde_json::Value = serde_json::from_slice(&r2.stdout).unwrap();
+        assert_eq!(env2["data"]["engine"], "forma");
+        assert_eq!(env2["data"]["polish"]["outline_baked"], true);
+        assert_eq!(env2["data"]["polish"]["invariants"]["watertight"], true);
+        assert!(out_forma.exists() && png_forma.exists());
+    }
 }

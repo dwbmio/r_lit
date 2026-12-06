@@ -51,8 +51,9 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use bevy::prelude::Color;
 use serde::{Deserialize, Serialize};
+
+use crate::color::Color;
 
 use crate::grid::ShapeKind;
 
@@ -985,19 +986,19 @@ pub mod hfrog {
             meta: &BlockMeta,
         ) -> Result<Option<Vec<u8>>, BlockMetaError> {
             // Cache hit?
-            if let Some(dir) = &self.cache_dir {
-                if let Some(bytes) = cache_get_png(dir, "hfrog", &self.cfg.runtime, &meta.id)? {
-                    return Ok(Some(bytes));
-                }
+            if let Some(dir) = &self.cache_dir
+                && let Some(bytes) = cache_get_png(dir, "hfrog", &self.cfg.runtime, &meta.id)?
+            {
+                return Ok(Some(bytes));
             }
             let Some(url) = self.resolve_preview_url(meta)? else {
                 return Ok(None);
             };
             let bytes = self.http_get_bytes(&url)?;
-            if let Some(dir) = &self.cache_dir {
-                if let Err(e) = cache_put_png(dir, "hfrog", &self.cfg.runtime, &meta.id, &bytes) {
-                    log::warn!("hfrog: cache_put_png failed for {}: {e}", meta.id);
-                }
+            if let Some(dir) = &self.cache_dir
+                && let Err(e) = cache_put_png(dir, "hfrog", &self.cfg.runtime, &meta.id, &bytes)
+            {
+                log::warn!("hfrog: cache_put_png failed for {}: {e}", meta.id);
             }
             Ok(Some(bytes))
         }
@@ -1030,13 +1031,11 @@ pub mod hfrog {
         /// [`HfrogProvider::sync`] / [`Self::list_remote`] directly.
         fn list(&self) -> Result<Vec<BlockMeta>, BlockMetaError> {
             let no_cache = std::env::var("MAQUETTE_NO_CACHE").as_deref() == Ok("1");
-            if !no_cache {
-                if let Some(dir) = &self.cache_dir {
-                    let cached = cache_list(dir, "hfrog", &self.cfg.runtime).unwrap_or_default();
-                    if !cached.is_empty() {
-                        log::debug!("hfrog: list served from cache ({} entries)", cached.len());
-                        return Ok(cached);
-                    }
+            if !no_cache && let Some(dir) = &self.cache_dir {
+                let cached = cache_list(dir, "hfrog", &self.cfg.runtime).unwrap_or_default();
+                if !cached.is_empty() {
+                    log::debug!("hfrog: list served from cache ({} entries)", cached.len());
+                    return Ok(cached);
                 }
             }
             self.list_remote()
@@ -1224,6 +1223,9 @@ pub mod hfrog {
             }
             let shape_hint = match tag.shape_hint.as_deref() {
                 Some("sphere") => ShapeKind::Sphere,
+                Some("cylinder") | Some("cyl") => ShapeKind::Cylinder,
+                Some("cone") => ShapeKind::Cone,
+                Some("wedge") | Some("slope") => ShapeKind::Wedge,
                 _ => ShapeKind::Cube,
             };
             let default_color = match tag.default_color {
@@ -1557,6 +1559,9 @@ pub mod hfrog {
                 shape_hint: Some(match meta.shape_hint {
                     ShapeKind::Cube => "cube".to_string(),
                     ShapeKind::Sphere => "sphere".to_string(),
+                    ShapeKind::Cylinder => "cylinder".to_string(),
+                    ShapeKind::Cone => "cone".to_string(),
+                    ShapeKind::Wedge => "wedge".to_string(),
                 }),
                 default_color: Some([
                     meta.default_color.r,
