@@ -203,8 +203,18 @@ pub fn validate_metadata(m: &ReleaseMetadata) -> MetadataValidation {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Screenshot File Pre-flight Validator (RGB No-Alpha + Exact Apple Sizes)
+// 2. Store Asset Pre-flight Validator (Screenshots + iPhone Duo + Header/Search)
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppleAssetRoute {
+    /// Traditional `appScreenshotSets` / `appScreenshots` (iPhone 6.9"/6.5"/Duo, iPad 13").
+    ScreenshotSet,
+    /// Modern App Asset Library `appAssetLibraryImages` (`CREATIVE_ASSETS`) + `appAssetLibraryPlacements`
+    /// (`PRODUCT_PAGE_HEADER_ASSET` 3840x1646, `APP_STORE_SEARCH_RESULTS_ASSET` 3840x2560).
+    CreativePlacement,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ValidatedScreenshot {
@@ -213,21 +223,38 @@ pub struct ValidatedScreenshot {
     pub width: u32,
     pub height: u32,
     pub has_alpha: bool,
+    pub route: AppleAssetRoute,
     pub display_type: String,
     pub size_bytes: u64,
     pub md5_hex: String,
 }
 
-pub fn classify_apple_display_type(w: u32, h: u32) -> Option<&'static str> {
+pub fn classify_apple_asset(w: u32, h: u32) -> Option<(AppleAssetRoute, &'static str)> {
     match (w, h) {
-        // iPhone 6.9" & 6.7" (App Store Connect accepts 1320x2868 / 1290x2796 under APP_IPHONE_67)
+        // iPhone 6.9" & 6.7" (App Store Connect accepts 1320x2868 / 1290x2796 / 1260x2736 under APP_IPHONE_67)
         (1320, 2868) | (2868, 1320) | (1290, 2796) | (2796, 1290) | (1260, 2736) | (2736, 1260) => {
-            Some("APP_IPHONE_67")
+            Some((AppleAssetRoute::ScreenshotSet, "APP_IPHONE_67"))
         }
         // iPhone 6.5"
-        (1284, 2778) | (2778, 1284) | (1242, 2688) | (2688, 1242) => Some("APP_IPHONE_65"),
+        (1284, 2778) | (2778, 1284) | (1242, 2688) | (2688, 1242) => {
+            Some((AppleAssetRoute::ScreenshotSet, "APP_IPHONE_65"))
+        }
+        // iPhone Duo (foldable iPhone unfolded: 2007x2853 portrait / 2853x2007 landscape)
+        (2007, 2853) | (2853, 2007) => Some((AppleAssetRoute::ScreenshotSet, "APP_IPHONE_DUO")),
         // iPad Pro 13" / 12.9" (3rd gen+)
-        (2064, 2752) | (2752, 2064) | (2048, 2732) | (2732, 2048) => Some("APP_IPAD_PRO_3GEN_129"),
+        (2064, 2752) | (2752, 2064) | (2048, 2732) | (2732, 2048) => {
+            Some((AppleAssetRoute::ScreenshotSet, "APP_IPAD_PRO_3GEN_129"))
+        }
+        // App Store Product Page Header (21:9, 3840x1646)
+        (3840, 1646) => Some((
+            AppleAssetRoute::CreativePlacement,
+            "PRODUCT_PAGE_HEADER_ASSET",
+        )),
+        // App Store Search Results (3:2, 3840x2560)
+        (3840, 2560) => Some((
+            AppleAssetRoute::CreativePlacement,
+            "APP_STORE_SEARCH_RESULTS_ASSET",
+        )),
         _ => None,
     }
 }
@@ -251,9 +278,9 @@ pub fn validate_png_screenshot(path: &Path) -> Result<ValidatedScreenshot> {
             path.display()
         )));
     }
-    let display_type = classify_apple_display_type(w, h).ok_or_else(|| {
+    let (route, display_type) = classify_apple_asset(w, h).ok_or_else(|| {
         ReleaseError::InvalidArgs(format!(
-            "{} 尺寸 {}x{} 不符合 Apple 官方商店截图分辨率（iPhone 6.9\"/6.7\" 需 1290x2796 或 1320x2868；iPad 13\" 需 2048x2732 或 2064x2752）",
+            "{} 尺寸 {}x{} 不符合 Apple 官方商店素材分辨率（iPhone 6.9\"/6.7\" 1290x2796/1320x2868；iPhone Duo 2007x2853；iPad 13\" 2048x2732/2064x2752；产品页标题 Header 3840x1646；搜索结果 Search 3840x2560）",
             path.display(),
             w,
             h
@@ -271,6 +298,7 @@ pub fn validate_png_screenshot(path: &Path) -> Result<ValidatedScreenshot> {
         width: w,
         height: h,
         has_alpha,
+        route,
         display_type: display_type.to_string(),
         size_bytes,
         md5_hex,
@@ -296,6 +324,7 @@ pub fn collect_screenshots_from_dir(dir: &Path) -> Result<Vec<ValidatedScreensho
                 && !name.contains("app_icon")
                 && !name.contains("splash")
                 && !name.contains("launch_screen")
+                && !name.contains("character_bible")
         })
         .collect();
     paths.sort();
@@ -586,6 +615,13 @@ pub async fn op_inspect_app(
     }
 }
 
+fn is_editable_app_store_state(st: &str) -> bool {
+    matches!(
+        st,
+        "PREPARE_FOR_SUBMISSION" | "DEVELOPER_REJECTED" | "REJECTED" | "METADATA_REJECTED"
+    )
+}
+
 async fn find_or_create_editable_version(
     client: &AscClient,
     app_id: &str,
@@ -593,19 +629,32 @@ async fn find_or_create_editable_version(
 ) -> Result<(String, bool)> {
     let list = client
         .get(&format!(
-            "/v1/apps/{app_id}/appStoreVersions?filter[platform]=IOS&limit=10"
+            "/v1/apps/{app_id}/appStoreVersions?filter[platform]=IOS&limit=20"
         ))
         .await?;
     if let Some(arr) = list["data"].as_array() {
+        // 1. Exact version match that is editable
         for v in arr {
             let st = v["attributes"]["appStoreState"].as_str().unwrap_or("");
             let vs = v["attributes"]["versionString"].as_str().unwrap_or("");
-            if vs == version_str
-                || matches!(
-                    st,
-                    "PREPARE_FOR_SUBMISSION" | "DEVELOPER_REJECTED" | "REJECTED" | "METADATA_REJECTED"
-                )
-            {
+            if vs == version_str && is_editable_app_store_state(st) {
+                return Ok((v["id"].as_str().unwrap_or("").to_string(), false));
+            }
+        }
+        // 2. Reject if the explicitly requested version is already locked (e.g. READY_FOR_SALE / WAITING_FOR_REVIEW)
+        for v in arr {
+            let st = v["attributes"]["appStoreState"].as_str().unwrap_or("");
+            let vs = v["attributes"]["versionString"].as_str().unwrap_or("");
+            if vs == version_str && !is_editable_app_store_state(st) {
+                return Err(ReleaseError::InvalidArgs(format!(
+                    "版本 {version_str} 当前状态为 {st}（已锁定不可编辑）。请将 --app-version 升至新版本号以创建可编辑草稿版本。"
+                )));
+            }
+        }
+        // 3. Reuse an existing editable draft version if one already exists (Apple allows only one editable iOS version per app)
+        for v in arr {
+            let st = v["attributes"]["appStoreState"].as_str().unwrap_or("");
+            if is_editable_app_store_state(st) {
                 return Ok((v["id"].as_str().unwrap_or("").to_string(), false));
             }
         }
@@ -671,14 +720,19 @@ pub async fn op_sync_metadata(
     let (version_id, ver_created) =
         find_or_create_editable_version(&client, &app_id, &version).await?;
 
+    let mut val = val;
     // 1. Update AppInfoLocalization (name, subtitle, privacyPolicyUrl)
     let mut updated_sections = Vec::new();
-    let app_infos = client.get(&format!("/v1/apps/{app_id}/appInfos?limit=5")).await?;
-    if let Some(info_id) = app_infos["data"]
-        .as_array()
-        .and_then(|a| a.first())
-        .and_then(|x| x["id"].as_str())
-    {
+    let app_infos = client.get(&format!("/v1/apps/{app_id}/appInfos?limit=10")).await?;
+    let selected_info = app_infos["data"].as_array().and_then(|arr| {
+        arr.iter()
+            .find(|x| {
+                let st = x["attributes"]["appStoreState"].as_str().unwrap_or("");
+                is_editable_app_store_state(st)
+            })
+            .or_else(|| arr.first())
+    });
+    if let Some(info_id) = selected_info.and_then(|x| x["id"].as_str()) {
         let locs = client
             .get(&format!("/v1/appInfos/{info_id}/appInfoLocalizations"))
             .await?;
@@ -696,14 +750,14 @@ pub async fn op_sync_metadata(
             let existing_loc = locs["data"]
                 .as_array()
                 .and_then(|a| a.iter().find(|x| x["attributes"]["locale"].as_str() == Some(locale.as_str())));
-            if let Some(el) = existing_loc {
+            let info_res = if let Some(el) = existing_loc {
                 let lid = el["id"].as_str().unwrap_or("");
                 let body = json!({
                     "data": { "type": "appInfoLocalizations", "id": lid, "attributes": attrs }
                 });
-                let _ = client
+                client
                     .patch(&format!("/v1/appInfoLocalizations/{lid}"), &body)
-                    .await?;
+                    .await
             } else {
                 attrs.insert("locale".into(), json!(locale));
                 let body = json!({
@@ -715,9 +769,17 @@ pub async fn op_sync_metadata(
                         }
                     }
                 });
-                let _ = client.post("/v1/appInfoLocalizations", &body).await?;
+                client.post("/v1/appInfoLocalizations", &body).await
+            };
+            match info_res {
+                Ok(_) => updated_sections.push("appInfoLocalizations"),
+                Err(ReleaseError::Api { status: 409, message }) => {
+                    val.warnings.push(format!(
+                        "appInfoLocalizations（name/subtitle/privacyPolicyUrl）在当前 App 状态被锁定（HTTP 409），已跳过并继续同步版本元数据：{message}"
+                    ));
+                }
+                Err(e) => return Err(e),
             }
-            updated_sections.push("appInfoLocalizations");
         }
     }
 
@@ -860,6 +922,37 @@ pub async fn op_sync_metadata(
     }))
 }
 
+async fn upload_presigned_chunks(
+    client: &AscClient,
+    upload_ops: &Value,
+    raw_bytes: &[u8],
+) -> Result<()> {
+    if let Some(ops) = upload_ops.as_array() {
+        for op in ops {
+            let method = op["method"].as_str().unwrap_or("PUT");
+            let url = op["url"].as_str().unwrap_or("");
+            let offset = op["offset"].as_u64().unwrap_or(0) as usize;
+            let length = op["length"].as_u64().unwrap_or(raw_bytes.len() as u64) as usize;
+            let headers: Vec<(String, String)> = op["requestHeaders"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|h| {
+                    Some((
+                        h["name"].as_str()?.to_string(),
+                        h["value"].as_str()?.to_string(),
+                    ))
+                })
+                .collect();
+            let end = (offset + length).min(raw_bytes.len());
+            let chunk = raw_bytes[offset..end].to_vec();
+            client.upload_chunk(method, url, &headers, chunk).await?;
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn op_sync_screenshots(
     creds: Option<AscCredentials>,
@@ -874,10 +967,18 @@ pub async fn op_sync_screenshots(
     let validated = collect_screenshots_from_dir(assets_dir)?;
     if validated.is_empty() {
         return Err(ReleaseError::InvalidArgs(format!(
-            "目录 {} 中未找到合法的 Apple 商店截图 PNG（会自动跳过 app_icon 与 splash 文件）",
+            "目录 {} 中未找到合法的 Apple 商店截图/宣传素材 PNG（会自动跳过 app_icon、splash、character_bible 文件）",
             assets_dir.display()
         )));
     }
+    let screenshot_count = validated
+        .iter()
+        .filter(|s| s.route == AppleAssetRoute::ScreenshotSet)
+        .count();
+    let creative_count = validated
+        .iter()
+        .filter(|s| s.route == AppleAssetRoute::CreativePlacement)
+        .count();
     if dry_run {
         return Ok(json!({
             "ok": true,
@@ -886,8 +987,10 @@ pub async fn op_sync_screenshots(
             "version": version,
             "replace_existing": replace_existing,
             "validated_count": validated.len(),
+            "screenshot_sets_assets_count": screenshot_count,
+            "creative_placements_assets_count": creative_count,
             "screenshots": validated,
-            "note": "全部截图已通过 RGB 无 Alpha 通道与 Apple 官方分辨率校验（--dry-run 未上传）",
+            "note": "全部商店素材（iPhone 6.9\"/6.5\"/iPhone Duo/iPad 13\" + 产品页 Header 3840x1646 + 搜索结果 Search 3840x2560）已通过 RGB 无 Alpha 通道与 Apple 官方分辨率校验（--dry-run 未上传）",
         }));
     }
 
@@ -895,7 +998,8 @@ pub async fn op_sync_screenshots(
         creds.ok_or_else(|| ReleaseError::Auth("执行官方 API 需要有效 .p8 凭证".into()))?,
     )?;
     let (aid, _) = resolve_app_id(&client, app_id, bundle_id).await?;
-    let (version_id, _) = find_or_create_editable_version(&client, &aid, version).await?;
+    let (version_id, version_created) =
+        find_or_create_editable_version(&client, &aid, version).await?;
 
     let vlocs = client
         .get(&format!(
@@ -917,13 +1021,29 @@ pub async fn op_sync_screenshots(
             }
         })?;
 
-    // Group validated screenshots by Apple screenshotDisplayType
-    let mut by_type: std::collections::BTreeMap<String, Vec<ValidatedScreenshot>> =
+    // Split validated assets into ScreenshotSet vs CreativePlacement groups
+    let mut screenshot_by_type: std::collections::BTreeMap<String, Vec<ValidatedScreenshot>> =
+        std::collections::BTreeMap::new();
+    let mut creative_by_type: std::collections::BTreeMap<String, Vec<ValidatedScreenshot>> =
         std::collections::BTreeMap::new();
     for s in validated {
-        by_type.entry(s.display_type.clone()).or_default().push(s);
+        match s.route {
+            AppleAssetRoute::ScreenshotSet => {
+                screenshot_by_type
+                    .entry(s.display_type.clone())
+                    .or_default()
+                    .push(s);
+            }
+            AppleAssetRoute::CreativePlacement => {
+                creative_by_type
+                    .entry(s.display_type.clone())
+                    .or_default()
+                    .push(s);
+            }
+        }
     }
 
+    // Part 1: Classic appScreenshotSets / appScreenshots (iPhone 6.9"/6.5"/iPhone Duo, iPad 13")
     let sets_resp = client
         .get(&format!(
             "/v1/appStoreVersionLocalizations/{loc_id}/appScreenshotSets"
@@ -932,7 +1052,7 @@ pub async fn op_sync_screenshots(
     let existing_sets = sets_resp["data"].as_array().cloned().unwrap_or_default();
 
     let mut uploaded_report = Vec::new();
-    for (display_type, shots) in by_type {
+    for (display_type, shots) in screenshot_by_type {
         // 1. Find or create appScreenshotSet
         let set_id = if let Some(s) = existing_sets
             .iter()
@@ -991,30 +1111,12 @@ pub async fn op_sync_screenshots(
             let reserved = client.post("/v1/appScreenshots", &reserve_body).await?;
             let shot_id = reserved["data"]["id"].as_str().unwrap_or("").to_string();
             let raw_bytes = std::fs::read(&shot.path)?;
-
-            if let Some(ops) = reserved["data"]["attributes"]["uploadOperations"].as_array() {
-                for op in ops {
-                    let method = op["method"].as_str().unwrap_or("PUT");
-                    let url = op["url"].as_str().unwrap_or("");
-                    let offset = op["offset"].as_u64().unwrap_or(0) as usize;
-                    let length = op["length"].as_u64().unwrap_or(raw_bytes.len() as u64) as usize;
-                    let headers: Vec<(String, String)> = op["requestHeaders"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|h| {
-                            Some((
-                                h["name"].as_str()?.to_string(),
-                                h["value"].as_str()?.to_string(),
-                            ))
-                        })
-                        .collect();
-                    let end = (offset + length).min(raw_bytes.len());
-                    let chunk = raw_bytes[offset..end].to_vec();
-                    client.upload_chunk(method, url, &headers, chunk).await?;
-                }
-            }
+            upload_presigned_chunks(
+                &client,
+                &reserved["data"]["attributes"]["uploadOperations"],
+                &raw_bytes,
+            )
+            .await?;
 
             let commit_body = json!({
                 "data": {
@@ -1044,13 +1146,226 @@ pub async fn op_sync_screenshots(
         }));
     }
 
+    // Part 2: Modern App Asset Library Creative Placements (Product Page Header 3840x1646 & Search Results 3840x2560)
+    let mut placements_report = Vec::new();
+    if !creative_by_type.is_empty() {
+        let asset_library_id = client
+            .get(&format!("/v1/apps/{aid}/assetLibrary"))
+            .await
+            .ok()
+            .and_then(|v| v["data"]["id"].as_str().map(ToString::to_string))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| aid.clone());
+
+        let existing_placements = client
+            .get(&format!(
+                "/v1/appStoreVersionLocalizations/{loc_id}/placements?limit=50"
+            ))
+            .await
+            .ok()
+            .and_then(|v| v["data"].as_array().cloned())
+            .unwrap_or_default();
+
+        for (placement_type, shots) in creative_by_type {
+            let mut deleted_placement_ids = Vec::new();
+            if replace_existing {
+                for ep in &existing_placements {
+                    let pt = ep["attributes"]["placementType"].as_str().unwrap_or("");
+                    let pid = ep["id"].as_str().unwrap_or("");
+                    if pt == placement_type && !pid.is_empty() {
+                        let _ = client
+                            .delete(&format!("/v1/appAssetLibraryPlacements/{pid}"))
+                            .await;
+                        deleted_placement_ids.push(pid.to_string());
+                    }
+                }
+            }
+
+            let mut uploaded_placements = Vec::new();
+            for shot in shots {
+                // 1. Reserve image in appAssetLibraries
+                let reserve_body = json!({
+                    "data": {
+                        "type": "appAssetLibraryImages",
+                        "attributes": {
+                            "category": "CREATIVE_ASSETS",
+                            "fileName": shot.file_name,
+                            "fileSize": shot.size_bytes,
+                        },
+                        "relationships": {
+                            "assetLibrary": {
+                                "data": { "type": "appAssetLibraries", "id": asset_library_id }
+                            }
+                        }
+                    }
+                });
+                let reserved = client
+                    .post("/v1/appAssetLibraryImages", &reserve_body)
+                    .await?;
+                let image_id = reserved["data"]["id"].as_str().unwrap_or("").to_string();
+                let raw_bytes = std::fs::read(&shot.path)?;
+
+                // 2. Upload S3 presigned chunks
+                upload_presigned_chunks(
+                    &client,
+                    &reserved["data"]["attributes"]["uploadOperations"],
+                    &raw_bytes,
+                )
+                .await?;
+
+                // 3. Commit upload (`uploaded: true`)
+                let commit_body = json!({
+                    "data": {
+                        "type": "appAssetLibraryImages",
+                        "id": image_id,
+                        "attributes": {
+                            "uploaded": true,
+                        }
+                    }
+                });
+                let _ = client
+                    .patch(&format!("/v1/appAssetLibraryImages/{image_id}"), &commit_body)
+                    .await?;
+
+                // 4. Poll processing state briefly so placement bind succeeds cleanly
+                let mut img_state = String::new();
+                for _ in 0..20 {
+                    if let Ok(st_resp) = client
+                        .get(&format!("/v1/appAssetLibraryImages/{image_id}"))
+                        .await
+                    {
+                        img_state = st_resp["data"]["attributes"]["state"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string();
+                        if img_state == "FAILED" {
+                            return Err(ReleaseError::Api {
+                                status: 422,
+                                message: format!(
+                                    "Apple App Asset Library 处理素材 {} 失败 (image_id={image_id}, state=FAILED)",
+                                    shot.file_name
+                                ),
+                            });
+                        }
+                        if matches!(
+                            img_state.as_str(),
+                            "COMPLETE" | "APPROVED" | "READY" | "PREPARE_FOR_SUBMISSION"
+                        ) {
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+
+                // 5. Bind placement to AppStoreVersionLocalization
+                let place_body = json!({
+                    "data": {
+                        "type": "appAssetLibraryPlacements",
+                        "attributes": {
+                            "placementType": placement_type,
+                        },
+                        "relationships": {
+                            "appStoreVersionLocalization": {
+                                "data": { "type": "appStoreVersionLocalizations", "id": loc_id }
+                            },
+                            "image": {
+                                "data": { "type": "appAssetLibraryImages", "id": image_id }
+                            }
+                        }
+                    }
+                });
+                let placed = client
+                    .post("/v1/appAssetLibraryPlacements", &place_body)
+                    .await?;
+                let placement_id = placed["data"]["id"].as_str().unwrap_or("").to_string();
+
+                uploaded_placements.push(json!({
+                    "placement_id": placement_id,
+                    "image_id": image_id,
+                    "image_state": img_state,
+                    "file": shot.file_name,
+                    "size": format!("{}x{}", shot.width, shot.height),
+                }));
+            }
+
+            placements_report.push(json!({
+                "placement_type": placement_type,
+                "purged_count": deleted_placement_ids.len(),
+                "uploaded": uploaded_placements,
+            }));
+        }
+    }
+
     Ok(json!({
         "ok": true,
         "app_id": aid,
         "version_id": version_id,
+        "version_created": version_created,
         "locale": locale,
         "sets": uploaded_report,
+        "placements": placements_report,
+        "portal_url": format!("https://appstoreconnect.apple.com/apps/{aid}/distribution/ios/version/inflight"),
     }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerritorySelection {
+    AllExceptChina,
+    AllIncludingChina,
+    AllowList(Vec<String>),
+}
+
+impl TerritorySelection {
+    pub fn includes(&self, code: &str) -> bool {
+        match self {
+            Self::AllExceptChina => code != "CHN",
+            Self::AllIncludingChina => true,
+            Self::AllowList(list) => list.iter().any(|x| x == code),
+        }
+    }
+
+    pub fn available_in_new_territories(&self) -> bool {
+        matches!(self, Self::AllExceptChina | Self::AllIncludingChina)
+    }
+}
+
+pub fn parse_region_mode(region_mode: &str) -> Result<TerritorySelection> {
+    let trimmed = region_mode.trim();
+    match trimmed {
+        "overseas" => Ok(TerritorySelection::AllExceptChina),
+        "global_cn" => Ok(TerritorySelection::AllIncludingChina),
+        "cn_only" => Ok(TerritorySelection::AllowList(vec!["CHN".into()])),
+        "north_america" => Ok(TerritorySelection::AllowList(vec![
+            "USA".into(),
+            "CAN".into(),
+            "MEX".into(),
+        ])),
+        "us_only" => Ok(TerritorySelection::AllowList(vec!["USA".into()])),
+        "us_ca" => Ok(TerritorySelection::AllowList(vec!["USA".into(), "CAN".into()])),
+        other if other.starts_with("custom:") => {
+            let codes: Vec<String> = other["custom:".len()..]
+                .split(',')
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if codes.is_empty() {
+                return Err(ReleaseError::InvalidArgs(
+                    "custom: 后必须提供至少一个 3 字母 ISO 国家/地区码（例如 custom:USA,CAN,MEX）".into(),
+                ));
+            }
+            for c in &codes {
+                if c.len() != 3 || !c.chars().all(|ch| ch.is_ascii_uppercase()) {
+                    return Err(ReleaseError::InvalidArgs(format!(
+                        "非法地区码 '{c}'，须为 3 位大写 ISO 国家/地区码（如 USA、CAN、MEX、SAU、ARE）"
+                    )));
+                }
+            }
+            Ok(TerritorySelection::AllowList(codes))
+        }
+        _ => Err(ReleaseError::InvalidArgs(format!(
+            "不支持的 --region 值 '{region_mode}'（可选：north_america | us_only | us_ca | overseas | global_cn | cn_only | custom:USA,CAN,...）"
+        ))),
+    }
 }
 
 pub async fn op_set_availability(
@@ -1060,28 +1375,19 @@ pub async fn op_set_availability(
     region_mode: &str,
     dry_run: bool,
 ) -> Result<Value> {
-    if !matches!(region_mode, "overseas" | "global_cn" | "cn_only") {
-        return Err(ReleaseError::InvalidArgs(format!(
-            "不支持的 --region 值 '{region_mode}'（可选：overseas | global_cn | cn_only）"
-        )));
-    }
+    let selection = parse_region_mode(region_mode)?;
+    let cn_enabled = selection.includes("CHN");
     if dry_run {
         return Ok(json!({
             "ok": true,
             "dry_run": true,
             "region_mode": region_mode,
-            "excludes_china_mainland": region_mode == "overseas",
+            "excludes_china_mainland": !cn_enabled,
+            "available_in_new_territories": selection.available_in_new_territories(),
             "planned_api_calls": [
-                "GET /v1/territories?limit=200",
-                "POST /v2/appAvailabilities (availableInNewTerritories + territoryAvailabilities)",
+                "GET /v1/apps/{app_id}/appAvailabilityV2 (detect existing vs new)",
+                "PATCH /v1/territoryAvailabilities/{id} (if already initialized) OR POST /v2/appAvailabilities (first time)",
             ],
-            "note": if region_mode == "overseas" {
-                "将勾选全球除 CHN（中国大陆）外的所有国家/地区，免除中国大陆 App ICP 备案号校验"
-            } else if region_mode == "global_cn" {
-                "将勾选含 CHN 在内的全部国家/地区（请务必先完成中国大陆 App ICP 备案号填写）"
-            } else {
-                "仅勾选 CHN（中国大陆区），须完成工信部 App ICP 备案号填写"
-            },
         }));
     }
 
@@ -1089,6 +1395,73 @@ pub async fn op_set_availability(
         creds.ok_or_else(|| ReleaseError::Auth("执行官方 API 需要有效 .p8 凭证".into()))?,
     )?;
     let (aid, _) = resolve_app_id(&client, app_id, bundle_id).await?;
+
+    // Check if AppAvailabilityV2 already exists (common on live / already-configured apps; POST /v2/appAvailabilities would 409)
+    let existing_avail = client
+        .get(&format!("/v1/apps/{aid}/appAvailabilityV2"))
+        .await
+        .ok()
+        .and_then(|v| v["data"]["id"].as_str().map(ToString::to_string))
+        .filter(|s| !s.is_empty());
+
+    if let Some(avail_id) = existing_avail {
+        let mut next_path: Option<String> = Some(format!(
+            "/v2/appAvailabilities/{avail_id}/territoryAvailabilities?limit=200&include=territory"
+        ));
+        let mut total_cnt = 0usize;
+        let mut enabled_codes = Vec::new();
+        let mut patched_cnt = 0usize;
+
+        while let Some(path) = next_path.take() {
+            let page = client.get(&path).await?;
+            for item in page["data"].as_array().cloned().unwrap_or_default() {
+                total_cnt += 1;
+                let ta_id = item["id"].as_str().unwrap_or("");
+                let cur_avail = item["attributes"]["available"].as_bool().unwrap_or(false);
+                let tid = item["relationships"]["territory"]["data"]["id"]
+                    .as_str()
+                    .unwrap_or("");
+                if ta_id.is_empty() || tid.is_empty() {
+                    continue;
+                }
+                let desired = selection.includes(tid);
+                if desired {
+                    enabled_codes.push(tid.to_string());
+                }
+                if cur_avail != desired {
+                    let body = json!({
+                        "data": {
+                            "type": "territoryAvailabilities",
+                            "id": ta_id,
+                            "attributes": { "available": desired }
+                        }
+                    });
+                    let _ = client
+                        .patch(&format!("/v1/territoryAvailabilities/{ta_id}"), &body)
+                        .await?;
+                    patched_cnt += 1;
+                }
+            }
+            next_path = page["links"]["next"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+        }
+        enabled_codes.sort();
+        return Ok(json!({
+            "ok": true,
+            "app_id": aid,
+            "region_mode": region_mode,
+            "mode": "patch_existing_territory_availabilities",
+            "total_territories": total_cnt,
+            "patched_territories": patched_cnt,
+            "enabled_territories": enabled_codes.len(),
+            "enabled_territory_codes": enabled_codes,
+            "china_mainland_enabled": cn_enabled,
+        }));
+    }
+
+    // First-time setup via POST /v2/appAvailabilities
     let terr_resp = client.get("/v1/territories?limit=200").await?;
     let terr_ids: Vec<String> = terr_resp["data"]
         .as_array()
@@ -1100,16 +1473,11 @@ pub async fn op_set_availability(
 
     let mut included = Vec::new();
     let mut rel_data = Vec::new();
-    let mut enabled_cnt = 0usize;
+    let mut enabled_codes = Vec::new();
     for tid in &terr_ids {
-        let available = match region_mode {
-            "overseas" => tid != "CHN",
-            "global_cn" => true,
-            "cn_only" => tid == "CHN",
-            _ => false,
-        };
+        let available = selection.includes(tid);
         if available {
-            enabled_cnt += 1;
+            enabled_codes.push(tid.clone());
         }
         let local_id = format!("${{{tid}}}");
         rel_data.push(json!({ "type": "territoryAvailabilities", "id": local_id }));
@@ -1127,7 +1495,7 @@ pub async fn op_set_availability(
         "data": {
             "type": "appAvailabilities",
             "attributes": {
-                "availableInNewTerritories": region_mode != "cn_only",
+                "availableInNewTerritories": selection.available_in_new_territories(),
             },
             "relationships": {
                 "app": { "data": { "type": "apps", "id": aid } },
@@ -1137,14 +1505,17 @@ pub async fn op_set_availability(
         "included": included,
     });
     let _ = client.post("/v2/appAvailabilities", &body).await?;
+    enabled_codes.sort();
 
     Ok(json!({
         "ok": true,
         "app_id": aid,
         "region_mode": region_mode,
+        "mode": "create_app_availability_v2",
         "total_territories": terr_ids.len(),
-        "enabled_territories": enabled_cnt,
-        "china_mainland_enabled": region_mode != "overseas",
+        "enabled_territories": enabled_codes.len(),
+        "enabled_territory_codes": enabled_codes,
+        "china_mainland_enabled": cn_enabled,
     }))
 }
 

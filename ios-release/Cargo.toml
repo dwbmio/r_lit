@@ -1,6 +1,6 @@
 [package]
 name = "ios-release"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Pure-Rust App Store Connect official API v1 release automation CLI (Bundle ID, metadata, screenshots, territories, build upload, review submission) + explicit manual web-UI handoff checklist"
 license = "MIT"

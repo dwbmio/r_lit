@@ -43,11 +43,11 @@ static CONTRACT: Contract = Contract {
         CommandSpec::new("sync-screenshots", Effects::External)
             .io(&[("assets_dir", Io::InputDir), ("p8_file", Io::InputFile)])
             .env(&["ASC_API_KEY_ID", "ASC_API_ISSUER_ID", "ASC_API_KEY_PATH"])
-            .note("Validates RGB zero-alpha PNGs & exact Apple iPhone 6.9\"/iPad 13\" sizes, purges FAILED shots, and uploads via official 3-step appScreenshots API"),
+            .note("Validates RGB zero-alpha PNGs & exact Apple iPhone 6.9\"/6.5\"/iPhone Duo/iPad 13\" + Product Page Header (3840x1646) + Search Results (3840x2560), and uploads via appScreenshots & appAssetLibraryPlacements APIs"),
         CommandSpec::new("set-availability", Effects::External)
             .io(&[("p8_file", Io::InputFile)])
             .env(&["ASC_API_KEY_ID", "ASC_API_ISSUER_ID", "ASC_API_KEY_PATH"])
-            .note("Configures distribution territories via /v2/appAvailabilities (overseas excludes CHN to stay exempt from China ICP; global_cn; cn_only)"),
+            .note("Configures distribution territories via /v2/appAvailabilities & /v1/territoryAvailabilities (north_america | us_only | us_ca | overseas | global_cn | cn_only | custom:USA,CAN,...)"),
         CommandSpec::new("upload-build", Effects::External)
             .io(&[("ipa", Io::InputFile), ("p8_file", Io::InputFile)])
             .env(&["ASC_API_KEY_ID", "ASC_API_ISSUER_ID", "ASC_API_KEY_PATH", "DEVELOPER_DIR"])
@@ -226,11 +226,11 @@ enum Commands {
     /// Sync localized store metadata & App Review notes via official App Store Connect API.
     SyncMetadata(Box<SyncMetadataArgs>),
 
-    /// Validate RGB zero-alpha PNGs and upload iPhone/iPad store screenshots via official API.
+    /// Validate RGB zero-alpha PNGs and upload iPhone/iPhone Duo/iPad screenshots + Header/Search creative placements via official API.
     SyncScreenshots {
         #[command(flatten)]
         auth: AuthArgs,
-        /// Directory containing store screenshot PNGs (e.g. dist/ios_store/en_us).
+        /// Directory containing store screenshot & creative asset PNGs (e.g. dist/ios_store/en_us).
         #[arg(long)]
         assets_dir: PathBuf,
         /// 10-digit App Store Connect Apple ID.
@@ -245,15 +245,15 @@ enum Commands {
         /// Target locale (e.g. en-US).
         #[arg(long, default_value = "en-US")]
         locale: String,
-        /// Delete existing screenshots in each matched display set before uploading.
+        /// Delete existing screenshots/placements in each matched slot before uploading.
         #[arg(long)]
         replace: bool,
-        /// Validate local PNG files & display-type mapping without uploading.
+        /// Validate local PNG files & display-type/placement mapping without uploading.
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// Set distribution territories via official /v2/appAvailabilities API.
+    /// Set distribution territories via official /v2/appAvailabilities & /v1/territoryAvailabilities API.
     SetAvailability {
         #[command(flatten)]
         auth: AuthArgs,
@@ -263,7 +263,7 @@ enum Commands {
         /// Explicit iOS Bundle ID.
         #[arg(long)]
         bundle_id: Option<String>,
-        /// Region mode: overseas (all excl. CHN) | global_cn (all incl. CHN) | cn_only.
+        /// Region mode: north_america (USA/CAN/MEX) | us_only | us_ca | overseas (all excl. CHN) | global_cn | cn_only | custom:USA,CAN,...
         #[arg(long, default_value = "overseas")]
         region: String,
         /// Preview planned territory update without mutating App Store Connect.
@@ -637,5 +637,59 @@ mod tests {
             w.write_image_data(&data).unwrap();
         }
         assert!(ops::validate_png_screenshot(&rgba_path).is_err());
+    }
+
+    #[test]
+    fn apple_asset_classifier_routes_duo_header_and_search_slots() {
+        use ops::{AppleAssetRoute, classify_apple_asset};
+        assert_eq!(
+            classify_apple_asset(1290, 2796),
+            Some((AppleAssetRoute::ScreenshotSet, "APP_IPHONE_67"))
+        );
+        assert_eq!(
+            classify_apple_asset(2048, 2732),
+            Some((AppleAssetRoute::ScreenshotSet, "APP_IPAD_PRO_3GEN_129"))
+        );
+        assert_eq!(
+            classify_apple_asset(2007, 2853),
+            Some((AppleAssetRoute::ScreenshotSet, "APP_IPHONE_DUO"))
+        );
+        assert_eq!(
+            classify_apple_asset(2853, 2007),
+            Some((AppleAssetRoute::ScreenshotSet, "APP_IPHONE_DUO"))
+        );
+        assert_eq!(
+            classify_apple_asset(3840, 1646),
+            Some((AppleAssetRoute::CreativePlacement, "PRODUCT_PAGE_HEADER_ASSET"))
+        );
+        assert_eq!(
+            classify_apple_asset(3840, 2560),
+            Some((
+                AppleAssetRoute::CreativePlacement,
+                "APP_STORE_SEARCH_RESULTS_ASSET"
+            ))
+        );
+        assert_eq!(classify_apple_asset(1024, 1024), None);
+    }
+
+    #[test]
+    fn region_mode_parser_supports_north_america_and_custom_lists() {
+        let na = ops::parse_region_mode("north_america").unwrap();
+        assert!(na.includes("USA"));
+        assert!(na.includes("CAN"));
+        assert!(na.includes("MEX"));
+        assert!(!na.includes("CHN"));
+        assert!(!na.includes("DEU"));
+        assert!(!na.available_in_new_territories());
+
+        let custom = ops::parse_region_mode("custom:usa, sau, are").unwrap();
+        assert!(custom.includes("USA"));
+        assert!(custom.includes("SAU"));
+        assert!(custom.includes("ARE"));
+        assert!(!custom.includes("CAN"));
+
+        assert!(ops::parse_region_mode("custom:").is_err());
+        assert!(ops::parse_region_mode("custom:US").is_err());
+        assert!(ops::parse_region_mode("unknown_region").is_err());
     }
 }
