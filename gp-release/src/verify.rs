@@ -32,6 +32,15 @@ const FORBIDDEN_BINARY_MARKERS: &[&[u8]] = &[
 const CLEAN_BINARY_MARKER: &[u8] = b"ARCRATE_PROD_CLEAN=1";
 const PLUGIN_DEX_MARKER: &[u8] = b"com/hungrystudio/mjplatform/MJPlatformPlugin";
 const PGS_DEX_MARKER: &[u8] = b"com/google/android/gms/games/provider/PlayGamesInitProvider";
+const FIREBASE_MESSAGING_DEX_MARKER: &[u8] = b"com/google/firebase/messaging/FirebaseMessaging";
+const FIREBASE_CRASHLYTICS_DEX_MARKER: &[u8] = b"com/google/firebase/crashlytics/FirebaseCrashlytics";
+const FIREBASE_FORBIDDEN_DEX_MARKERS: &[&[u8]] = &[
+    b"com/google/firebase/analytics/FirebaseAnalytics",
+    b"com/google/android/gms/measurement/AppMeasurement",
+    b"com/google/firebase/perf/FirebasePerformance",
+];
+const AD_ID_PERMISSION: &str = "com.google.android.gms.permission.AD_ID";
+const POST_NOTIFICATIONS_PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
 
 const FORBIDDEN_TRUE_ENV_KEYS: &[&str] = &[
     "MJ_DEV_TRAFFIC_LIGHT",
@@ -70,6 +79,9 @@ pub struct VerifyAabOptions {
     pub expect_cert_sha256: Option<String>,
     pub require_plugin: bool,
     pub require_zuma_i18n: bool,
+    pub require_firebase: bool,
+    pub forbid_ad_id: bool,
+    pub forbid_firebase_analytics: bool,
     pub expect_env: Vec<String>,
 }
 
@@ -114,6 +126,11 @@ pub struct AabVerifyReport {
     pub signing_certs_sha256: Vec<String>,
     pub plugin_present: bool,
     pub pgs_linked: bool,
+    pub firebase_messaging_linked: bool,
+    pub firebase_crashlytics_linked: bool,
+    pub firebase_analytics_linked: bool,
+    pub firebase_resources_present: bool,
+    pub ad_id_permission_present: bool,
     pub prod_clean_marker: Option<bool>,
     pub runtime_env_path: Option<String>,
     pub runtime_env_summary: BTreeMap<String, String>,
@@ -313,8 +330,51 @@ pub fn verify_aab_file(path: &Path, opts: &VerifyAabOptions) -> Result<AabVerify
     }
     let plugin_present = find_subslice(&dex_bytes, PLUGIN_DEX_MARKER);
     let pgs_linked = find_subslice(&dex_bytes, PGS_DEX_MARKER);
+    let firebase_messaging_linked = find_subslice(&dex_bytes, FIREBASE_MESSAGING_DEX_MARKER);
+    let firebase_crashlytics_linked = find_subslice(&dex_bytes, FIREBASE_CRASHLYTICS_DEX_MARKER);
+    let forbidden_fb_hits: Vec<&str> = FIREBASE_FORBIDDEN_DEX_MARKERS
+        .iter()
+        .filter(|m| find_subslice(&dex_bytes, m))
+        .map(|m| std::str::from_utf8(m).unwrap_or("unknown"))
+        .collect();
+    let firebase_analytics_linked = !forbidden_fb_hits.is_empty();
+    let firebase_resources_present = if name_set.contains("base/resources.pb") {
+        let res_bytes = read_zip_entry(&mut zip, "base/resources.pb")?;
+        find_subslice(&res_bytes, b"google_app_id")
+    } else {
+        false
+    };
     if opts.require_plugin && !plugin_present {
         errors.push("DEX 中缺少 MJPlatformPlugin（Godot Android plugin v2 未打包生效）".into());
+    }
+    if opts.require_firebase {
+        if !firebase_messaging_linked {
+            errors.push("DEX 中缺少 FirebaseMessaging（未接入 FCM 推送模块）".into());
+        }
+        if !firebase_crashlytics_linked {
+            errors.push("DEX 中缺少 FirebaseCrashlytics（未接入 Crashlytics 崩溃监控模块）".into());
+        }
+        if !manifest
+            .permissions
+            .iter()
+            .any(|p| p == POST_NOTIFICATIONS_PERMISSION)
+        {
+            errors.push(format!(
+                "Manifest 缺少 Android 13+ 通知权限 {POST_NOTIFICATIONS_PERMISSION}"
+            ));
+        }
+        if name_set.contains("base/resources.pb") && !firebase_resources_present {
+            errors.push(
+                "base/resources.pb 缺少 google_app_id（google-services Gradle 插件未生效或缺失 google-services.json）"
+                    .into(),
+            );
+        }
+    }
+    if opts.forbid_firebase_analytics && firebase_analytics_linked {
+        errors.push(format!(
+            "DEX 严禁包含 Firebase Analytics / Measurement / Performance 模块: {}",
+            forbidden_fb_hits.join(", ")
+        ));
     }
 
     // 6. runtime.env & Zuma i18n assets
@@ -380,12 +440,18 @@ pub fn verify_aab_file(path: &Path, opts: &VerifyAabOptions) -> Result<AabVerify
         }
     }
 
-    if manifest
+    let ad_id_permission_present = manifest
         .permissions
         .iter()
-        .any(|p| p == "com.google.android.gms.permission.AD_ID")
-    {
-        warnings.push("Manifest 包含 AD_ID 权限，请在 Play Console 广告 ID 声明中如实勾选".into());
+        .any(|p| p == AD_ID_PERMISSION);
+    if ad_id_permission_present {
+        if opts.forbid_ad_id {
+            errors.push(format!(
+                "Manifest 严禁包含广告 ID 权限 {AD_ID_PERMISSION}（已启用 --forbid-ad-id 门禁）"
+            ));
+        } else {
+            warnings.push("Manifest 包含 AD_ID 权限，请在 Play Console 广告 ID 声明中如实勾选".into());
+        }
     }
 
     let ok = errors.is_empty();
@@ -403,6 +469,11 @@ pub fn verify_aab_file(path: &Path, opts: &VerifyAabOptions) -> Result<AabVerify
         signing_certs_sha256,
         plugin_present,
         pgs_linked,
+        firebase_messaging_linked,
+        firebase_crashlytics_linked,
+        firebase_analytics_linked,
+        firebase_resources_present,
+        ad_id_permission_present,
         prod_clean_marker,
         runtime_env_path,
         runtime_env_summary,

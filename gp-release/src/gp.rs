@@ -25,6 +25,7 @@ pub const UPLOAD_BASE: &str =
     "https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications";
 pub const OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const PLAY_SCOPE: &str = "https://www.googleapis.com/auth/androidpublisher";
+pub const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 
 #[derive(Debug, Deserialize)]
 struct ServiceAccountJson {
@@ -51,6 +52,9 @@ pub enum GpAuth {
     },
     GcloudImpersonate {
         service_account: String,
+        gcloud_bin: PathBuf,
+    },
+    GcloudUser {
         gcloud_bin: PathBuf,
     },
 }
@@ -116,6 +120,28 @@ impl GpAuth {
         ))
     }
 
+    /// Loads explicit credentials or falls back to local `gcloud auth print-access-token` user login
+    /// (for Firebase Management API / Cloud Platform commands).
+    pub fn load_with_gcloud_fallback(
+        service_account: Option<PathBuf>,
+        impersonate_sa: Option<String>,
+        access_token: Option<String>,
+    ) -> Result<Self> {
+        let tok = access_token
+            .or_else(|| std::env::var("FIREBASE_ACCESS_TOKEN").ok())
+            .filter(|s| !s.trim().is_empty());
+        match Self::load(service_account, impersonate_sa, tok) {
+            Ok(auth) => Ok(auth),
+            Err(orig_err) => {
+                if let Some(gcloud_bin) = find_gcloud_binary() {
+                    Ok(GpAuth::GcloudUser { gcloud_bin })
+                } else {
+                    Err(orig_err)
+                }
+            }
+        }
+    }
+
     pub fn load_service_account_json(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path).map_err(|e| {
             ReleaseError::Auth(format!(
@@ -179,6 +205,10 @@ impl GpAuth {
                 "service_account": service_account,
                 "gcloud_bin": gcloud_bin.display().to_string(),
             }),
+            GpAuth::GcloudUser { gcloud_bin } => json!({
+                "mode": "gcloud_user",
+                "gcloud_bin": gcloud_bin.display().to_string(),
+            }),
         }
     }
 
@@ -220,10 +250,19 @@ impl GpAuth {
                     "gcloud_bin": gcloud_bin.display().to_string(),
                 }))
             }
+            GpAuth::GcloudUser { gcloud_bin } => Ok(json!({
+                "local_valid": true,
+                "mode": "gcloud_user",
+                "gcloud_bin": gcloud_bin.display().to_string(),
+            })),
         }
     }
 
-    pub async fn fetch_access_token(&self, http: &reqwest::Client) -> Result<String> {
+    pub async fn fetch_access_token_for_scope(
+        &self,
+        http: &reqwest::Client,
+        scope: &str,
+    ) -> Result<String> {
         match self {
             GpAuth::AccessToken { token, .. } => Ok(token.clone()),
             GpAuth::ServiceAccount {
@@ -233,7 +272,7 @@ impl GpAuth {
                 ..
             } => {
                 let assertion =
-                    sign_rs256_jwt(client_email, PLAY_SCOPE, token_uri, private_key_pem, 300)?;
+                    sign_rs256_jwt(client_email, scope, token_uri, private_key_pem, 300)?;
                 let resp = http
                     .post(token_uri)
                     .form(&[
@@ -273,7 +312,7 @@ impl GpAuth {
                         "print-access-token",
                         "--quiet",
                         &format!("--impersonate-service-account={service_account}"),
-                        &format!("--scopes={PLAY_SCOPE}"),
+                        &format!("--scopes={scope}"),
                     ])
                     .stdin(Stdio::null())
                     .output()
@@ -292,6 +331,27 @@ impl GpAuth {
                     };
                     return Err(ReleaseError::Auth(format!(
                         "gcloud 获取模拟访问令牌失败: {stderr} {hint}"
+                    )));
+                }
+                let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if token.is_empty() {
+                    return Err(ReleaseError::Auth(
+                        "gcloud print-access-token 返回空字符串".into(),
+                    ));
+                }
+                Ok(token)
+            }
+            GpAuth::GcloudUser { gcloud_bin } => {
+                let out = Command::new(gcloud_bin)
+                    .args(["auth", "print-access-token", "--quiet"])
+                    .stdin(Stdio::null())
+                    .output()
+                    .await
+                    .map_err(|e| ReleaseError::External(format!("调用 gcloud 失败: {e}")))?;
+                if !out.status.success() {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(ReleaseError::Auth(format!(
+                        "gcloud 获取用户访问令牌失败: {stderr}（请先运行 `gcloud auth login` 或提供 --service-account / --access-token）"
                     )));
                 }
                 let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -373,6 +433,10 @@ pub struct GpClient {
 
 impl GpClient {
     pub async fn connect(auth: &GpAuth) -> Result<Self> {
+        Self::connect_with_scope(auth, PLAY_SCOPE).await
+    }
+
+    pub async fn connect_with_scope(auth: &GpAuth, scope: &str) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .user_agent(format!("gp-release/{}", env!("CARGO_PKG_VERSION")))
@@ -381,7 +445,7 @@ impl GpClient {
             .timeout(Duration::from_secs(600))
             .user_agent(format!("gp-release/{}", env!("CARGO_PKG_VERSION")))
             .build()?;
-        let token = auth.fetch_access_token(&http).await?;
+        let token = auth.fetch_access_token_for_scope(&http, scope).await?;
         Ok(Self {
             http,
             upload_http,

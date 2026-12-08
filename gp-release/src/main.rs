@@ -8,6 +8,7 @@
 //! URLs & copy-paste values for the manual web-UI gates Google's API does not cover.
 
 mod error;
+mod firebase;
 mod gp;
 mod manual;
 mod ops;
@@ -15,6 +16,7 @@ mod verify;
 
 use clap::{Args, Parser, Subcommand};
 use error::Result;
+use firebase::FirebaseSetupParams;
 use gp::GpAuth;
 use ops::{StoreMetadata, SubmitReviewParams, UpdateTrackParams, UploadAabParams};
 use rlit_cli::{CommandSpec, Contract, Effects, Io};
@@ -27,6 +29,7 @@ const AUTH_ENV_VARS: &[&str] = &[
     "GP_IMPERSONATE_SERVICE_ACCOUNT",
     "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT",
     "GP_ACCESS_TOKEN",
+    "FIREBASE_ACCESS_TOKEN",
 ];
 
 static CONTRACT: Contract = Contract {
@@ -39,9 +42,17 @@ static CONTRACT: Contract = Contract {
             .io(&[("service_account", Io::InputFile)])
             .env(AUTH_ENV_VARS)
             .note("Validates Google Service Account JSON (RS256 PKCS#8), gcloud SA impersonation, or access token, and optionally verifies live edits.insert/delete permissions"),
+        CommandSpec::new("firebase-setup", Effects::External)
+            .io(&[
+                ("out", Io::OutputFile),
+                ("verify_existing", Io::InputFile),
+                ("service_account", Io::InputFile),
+            ])
+            .env(AUTH_ENV_VARS)
+            .note("Idempotently creates/finds a Firebase Android app via official Firebase Management REST API v1beta1, registers SHA-1/SHA-256 upload cert fingerprints, and downloads validated google-services.json (mode 0600)"),
         CommandSpec::new("verify-aab", Effects::ReadOnly)
             .io(&[("aab", Io::InputFile)])
-            .note("Pure-Rust AAB compliance gate: BundleConfig PAGE_ALIGNMENT_16K, 64-bit ELF PT_LOAD>=16KB, proto-XML Manifest targetSdk/package/version, PKCS#7 upload cert SHA-256, ARCRATE_PROD_CLEAN=1, runtime.env & MJPlatform DEX"),
+            .note("Pure-Rust AAB compliance gate: BundleConfig PAGE_ALIGNMENT_16K, 64-bit ELF PT_LOAD>=16KB, proto-XML Manifest targetSdk/package/version/AD_ID, PKCS#7 upload cert SHA-256, ARCRATE_PROD_CLEAN=1, runtime.env, MJPlatform & minimal Firebase DEX"),
         CommandSpec::new("inspect-app", Effects::ReadOnly)
             .io(&[("service_account", Io::InputFile)])
             .env(AUTH_ENV_VARS)
@@ -161,6 +172,15 @@ struct UploadAabArgs {
     /// Build stage for local preflight purity gate (prod | dev).
     #[arg(long, default_value = "prod")]
     stage: String,
+    /// Require minimal Firebase dual-kit (FCM + Crashlytics + POST_NOTIFICATIONS) during preflight.
+    #[arg(long)]
+    require_firebase: bool,
+    /// Hard-reject AD_ID permission in AAB manifest during preflight.
+    #[arg(long)]
+    forbid_ad_id: bool,
+    /// Hard-reject Firebase Analytics / Measurement / Performance DEX markers during preflight.
+    #[arg(long)]
+    forbid_firebase_analytics: bool,
     /// Skip local pure-Rust AAB compliance preflight checks (not recommended).
     #[arg(long)]
     skip_verify: bool,
@@ -334,7 +354,37 @@ enum Commands {
         dry_run: bool,
     },
 
-    /// Pure-Rust AAB compliance & production purity verification gate (16 KB ELF + BundleConfig + Manifest + cert SHA-256 + prod-clean).
+    /// Provision/find a Firebase Android app via Management REST API v1beta1, register SHA-1/SHA-256, and download google-services.json (mode 0600).
+    FirebaseSetup {
+        #[command(flatten)]
+        auth: AuthArgs,
+        /// Firebase project ID (e.g. anubis-chain).
+        #[arg(long)]
+        project_id: String,
+        /// Android package name (e.g. com.gamescilite.g.anubischain).
+        #[arg(long)]
+        package_name: String,
+        /// Optional Firebase Android app display nickname (used when creating a new app).
+        #[arg(long)]
+        display_name: Option<String>,
+        /// Optional Upload/Signing certificate SHA-1 fingerprint (colon-separated or plain hex).
+        #[arg(long)]
+        sha1: Option<String>,
+        /// Optional Upload/Signing certificate SHA-256 fingerprint (colon-separated or plain hex).
+        #[arg(long)]
+        sha256: Option<String>,
+        /// Output path to write validated google-services.json (written with 0600 permissions).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Offline mode: validate an already-downloaded google-services.json against project-id & package-name without calling API.
+        #[arg(long)]
+        verify_existing: Option<PathBuf>,
+        /// Validate arguments & preview planned Firebase REST API calls without network mutations.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Pure-Rust AAB compliance & production purity verification gate (16 KB ELF + BundleConfig + Manifest + cert SHA-256 + prod-clean + Firebase).
     VerifyAab {
         /// Path to signed .aab file.
         #[arg(long)]
@@ -363,6 +413,15 @@ enum Commands {
         /// Require Zuma i18n CSV + subset font inside AAB assets.
         #[arg(long)]
         require_zuma_i18n: bool,
+        /// Require minimal Firebase dual-kit (FirebaseMessaging + FirebaseCrashlytics + POST_NOTIFICATIONS + google_app_id).
+        #[arg(long)]
+        require_firebase: bool,
+        /// Hard-reject com.google.android.gms.permission.AD_ID in AAB manifest.
+        #[arg(long)]
+        forbid_ad_id: bool,
+        /// Hard-reject Firebase Analytics / AppMeasurement / Performance markers in AAB DEX.
+        #[arg(long)]
+        forbid_firebase_analytics: bool,
         /// Assert exact baked runtime.env entry (repeatable: --expect-env KEY=VAL).
         #[arg(long = "expect-env")]
         expect_env: Vec<String>,
@@ -486,6 +545,46 @@ async fn run(cmd: Commands) -> Result<serde_json::Value> {
             let loaded = GpAuth::load(auth.service_account, auth.impersonate_sa, auth.access_token)?;
             ops::op_auth_check(loaded, package_name.as_deref(), dry_run).await
         }
+        Commands::FirebaseSetup {
+            auth,
+            project_id,
+            package_name,
+            display_name,
+            sha1,
+            sha256,
+            out,
+            verify_existing,
+            dry_run,
+        } => {
+            let loaded = if verify_existing.is_some() || dry_run {
+                GpAuth::load_with_gcloud_fallback(
+                    auth.service_account,
+                    auth.impersonate_sa,
+                    auth.access_token,
+                )
+                .ok()
+            } else {
+                Some(GpAuth::load_with_gcloud_fallback(
+                    auth.service_account,
+                    auth.impersonate_sa,
+                    auth.access_token,
+                )?)
+            };
+            firebase::op_firebase_setup(
+                loaded,
+                FirebaseSetupParams {
+                    project_id,
+                    package_name,
+                    display_name,
+                    sha1,
+                    sha256,
+                    out,
+                    verify_existing,
+                    dry_run,
+                },
+            )
+            .await
+        }
         Commands::VerifyAab {
             aab,
             package_name,
@@ -496,6 +595,9 @@ async fn run(cmd: Commands) -> Result<serde_json::Value> {
             expect_cert_sha256,
             require_plugin,
             require_zuma_i18n,
+            require_firebase,
+            forbid_ad_id,
+            forbid_firebase_analytics,
             expect_env,
         } => ops::op_verify_aab(
             &aab,
@@ -508,6 +610,9 @@ async fn run(cmd: Commands) -> Result<serde_json::Value> {
                 expect_cert_sha256,
                 require_plugin,
                 require_zuma_i18n,
+                require_firebase,
+                forbid_ad_id,
+                forbid_firebase_analytics,
                 expect_env,
             },
         ),
@@ -628,6 +733,9 @@ async fn run(cmd: Commands) -> Result<serde_json::Value> {
                 expected_version_code,
                 expect_cert_sha256,
                 stage,
+                require_firebase,
+                forbid_ad_id,
+                forbid_firebase_analytics,
                 skip_verify,
                 track,
                 release_name,
@@ -658,6 +766,9 @@ async fn run(cmd: Commands) -> Result<serde_json::Value> {
                     expected_version_code,
                     expect_cert_sha256,
                     stage,
+                    require_firebase,
+                    forbid_ad_id,
+                    forbid_firebase_analytics,
                     skip_verify,
                     track,
                     release_name,
@@ -769,7 +880,7 @@ mod tests {
         let schema = rlit_cli::schema_for(&CONTRACT, &Cli::command());
         assert_eq!(schema["contract"], 1);
         assert_eq!(schema["tool"], "gp-release");
-        assert_eq!(schema["commands"].as_array().map(|a| a.len()), Some(10));
+        assert_eq!(schema["commands"].as_array().map(|a| a.len()), Some(11));
     }
 
     #[test]
@@ -925,5 +1036,95 @@ mod tests {
         assert!(!rep.ok);
         assert!(rep.bundle_config.page_alignment_16k);
         assert!(!rep.errors.is_empty());
+    }
+
+    #[test]
+    fn firebase_google_services_validator_and_sha_normalizer_work() {
+        let sha1 = firebase::normalize_sha_fingerprint(
+            "54:0E:7A:37:DC:19:DA:DF:E5:9A:13:FC:9A:76:6A:8C:B6:58:71:FD",
+            40,
+            "SHA-1",
+        )
+        .unwrap();
+        assert_eq!(sha1, "540e7a37dc19dadfe59a13fc9a766a8cb65871fd");
+        assert!(firebase::normalize_sha_fingerprint("deadbeef", 40, "SHA-1").is_err());
+
+        let sample = br#"{
+            "project_info": {"project_id": "anubis-chain", "project_number": "1062640475591"},
+            "client": [{
+                "client_info": {
+                    "mobilesdk_app_id": "1:1062640475591:android:64de783760754b13258de2",
+                    "android_client_info": {"package_name": "com.gamescilite.g.anubischain"}
+                }
+            }]
+        }"#;
+        let ok = firebase::validate_google_services_json_bytes(
+            sample,
+            Some("anubis-chain"),
+            Some("com.gamescilite.g.anubischain"),
+        )
+        .unwrap();
+        assert_eq!(ok.project_id, "anubis-chain");
+        assert_eq!(
+            ok.mobilesdk_app_id,
+            "1:1062640475591:android:64de783760754b13258de2"
+        );
+        assert!(
+            firebase::validate_google_services_json_bytes(
+                sample,
+                Some("anubis-chain"),
+                Some("com.wrong.app")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn aab_verifier_enforces_minimal_firebase_and_forbids_analytics() {
+        let dir = tempfile::tempdir().unwrap();
+        let aab_path = dir.path().join("fb.aab");
+        {
+            let f = std::fs::File::create(&aab_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            zw.start_file("BundleConfig.pb", opt).unwrap();
+            zw.write_all(&hex::decode("0a081206312e31372e31120c0a0012040801100232020801").unwrap())
+                .unwrap();
+            zw.start_file("base/dex/classes.dex", opt).unwrap();
+            zw.write_all(
+                b"com/google/firebase/messaging/FirebaseMessaging\0\
+                  com/google/firebase/crashlytics/FirebaseCrashlytics\0\
+                  com/google/firebase/analytics/FirebaseAnalytics",
+            )
+            .unwrap();
+            zw.start_file("base/resources.pb", opt).unwrap();
+            zw.write_all(b"google_app_id").unwrap();
+            zw.finish().unwrap();
+        }
+        let rep = verify::verify_aab_file(
+            &aab_path,
+            &VerifyAabOptions {
+                stage: "dev".into(),
+                require_firebase: true,
+                forbid_ad_id: true,
+                forbid_firebase_analytics: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(rep.firebase_messaging_linked);
+        assert!(rep.firebase_crashlytics_linked);
+        assert!(rep.firebase_analytics_linked);
+        assert!(rep.firebase_resources_present);
+        assert!(
+            rep.errors
+                .iter()
+                .any(|e| e.contains("Firebase Analytics"))
+        );
+        assert!(
+            rep.errors
+                .iter()
+                .any(|e| e.contains("POST_NOTIFICATIONS"))
+        );
     }
 }
